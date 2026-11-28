@@ -30,6 +30,18 @@ enum class FlipAnimationMode(val displayName: String, val description: String) {
     MODERN("Modern", "Smooth expanding card from tile to full screen")
 }
 
+/** Transient source geometry captured from the actual phone Start photo grid. */
+@Immutable
+data class PhoneTilePictureCrop(
+    val leftPx: Float,
+    val topPx: Float,
+    val gridWidthPx: Float,
+    val gridHeightPx: Float,
+    val widthPx: Float,
+    val heightPx: Float,
+    val extendOutsideGrid: Boolean = false,
+)
+
 @Immutable
 data class TileModel(
     val id: String,
@@ -54,6 +66,8 @@ data class TileModel(
     val startRow: Int? = null,
     /** Stable Windows Start group identity; the visible [groupName] may be empty or duplicated. */
     val groupId: String = "",
+    /** Launch-only crop; never persisted as part of the Start layout. */
+    val phonePictureCrop: PhoneTilePictureCrop? = null,
 )
 
 @Immutable

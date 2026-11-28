@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -55,6 +56,8 @@ fun PhoneTilePicture(
     inverseTileProjection: (() -> Matrix?)? = null,
     /** Keep the same wallpaper plane beyond its original Start grid while a folder is open. */
     extendOutsideGrid: Boolean = false,
+    /** Scale the original tile fragment into the launch panel instead of sampling a new crop. */
+    sourceCropSizePx: Size? = null,
 ) {
     val uri = StartPersonalization.customWallpaperUri
     val bitmap = if (uri != null) {
@@ -91,6 +94,11 @@ fun PhoneTilePicture(
                 val native = canvas.nativeCanvas
                 val save = native.save()
                 native.clipRect(0f, 0f, size.width, size.height)
+                sourceCropSizePx?.let { crop ->
+                    if (crop.width > 0f && crop.height > 0f) {
+                        native.scale(size.width / crop.width, size.height / crop.height)
+                    }
+                }
                 // The clip stays on the animated tile, while bitmap sampling is
                 // transformed back into the unchanged Start wallpaper plane.
                 // This is Disco's static-wallpaper-through-moving-tiles effect.

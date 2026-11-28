@@ -115,6 +115,7 @@ import com.flivoro.tile8auncher.data.AppSection
 import com.flivoro.tile8auncher.data.AppsRepository
 import com.flivoro.tile8auncher.data.SharedStartWorkspace
 import com.flivoro.tile8auncher.data.TileModel
+import com.flivoro.tile8auncher.data.PhoneTilePictureCrop
 import com.flivoro.tile8auncher.data.TileType
 import com.flivoro.tile8auncher.data.TileSize
 import com.flivoro.tile8auncher.features.AppIconStyle
@@ -1412,6 +1413,32 @@ fun PhoneLauncherSurface(
                         .then(if (suppressReturnPaneTransition && mode == LauncherUiMode.PHONE_8) {
                             Modifier.testTag("wp81-home-return-app-page")
                         } else Modifier)) {
+                        // Draw the sticky letter over the actual page background, not a
+                        // hard-coded black rectangle. Mask the scrolling rows beneath it.
+                        val stickySection = if (isClassicPhone && showApps && !phone8SearchVisible &&
+                            !alphabetOpen && !isLaunching &&
+                            (!motionUsesBack || sourceMotionMillis() >= duration)) {
+                            val visibleIndex = appsState.firstVisibleItemIndex
+                            classicStickyPositions.entries.lastOrNull { entry ->
+                                entry.key.length == 1 &&
+                                    (entry.value < visibleIndex ||
+                                        (entry.value == visibleIndex &&
+                                            appsState.firstVisibleItemScrollOffset > 0))
+                            }
+                        } else null
+                        val stickyHeaderHeightPx = (64f * classicUnit) * densityScale
+                        val nextStickyOffset = stickySection?.let { section ->
+                            classicStickyPositions.entries.firstOrNull {
+                                it.key.length == 1 && it.value > section.value
+                            }?.let { next ->
+                                appsState.layoutInfo.visibleItemsInfo
+                                    .firstOrNull { it.index == next.value }?.offset?.toFloat()
+                            }
+                        }
+                        val stickyVisibleHeightPx = if (stickySection == null) 0f
+                            else nextStickyOffset?.coerceIn(0f, stickyHeaderHeightPx)
+                                ?: stickyHeaderHeightPx
+                        val stickyUpwardPushPx = stickyVisibleHeightPx - stickyHeaderHeightPx
                         Column(
                             Modifier.fillMaxSize().padding(
                                 start = if (isClassicPhone) ((81f - 62f * classicSearchProgress) * classicUnit).dp else appListContentLeftCssPx.dp,
@@ -1574,6 +1601,18 @@ fun PhoneLauncherSurface(
                         }
                         val scope = androidx.compose.runtime.rememberCoroutineScope()
                         LazyColumn(state = appsState, modifier = Modifier.fillMaxSize()
+                            .drawWithContent {
+                                if (stickyVisibleHeightPx <= 0f) {
+                                    drawContent()
+                                } else {
+                                    val canvas = drawContext.canvas.nativeCanvas
+                                    val save = canvas.save()
+                                    canvas.clipRect(0f, stickyVisibleHeightPx.coerceAtMost(size.height),
+                                        size.width, size.height)
+                                    drawContent()
+                                    canvas.restoreToCount(save)
+                                }
+                            }
                             .onGloballyPositioned {
                                 appsListBounds = Rect(
                                     it.positionInWindow(),
@@ -1989,39 +2028,16 @@ fun PhoneLauncherSurface(
                             }
                         }
                     }
-                    // Disco keeps #sticky-letter outside the scrollable list.
-                    // The following header pushes the sticky letter off-screen.
-                    if (isClassicPhone && showApps && !phone8SearchVisible &&
-                        !alphabetOpen && !isLaunching &&
-                        (!motionUsesBack || sourceMotionMillis() >= duration)) {
-                        val visibleIndex = appsState.firstVisibleItemIndex
-                        val crossed = classicStickyPositions.entries.lastOrNull { entry ->
-                            entry.key.length == 1 &&
-                                (entry.value < visibleIndex ||
-                                    (entry.value == visibleIndex &&
-                                        appsState.firstVisibleItemScrollOffset > 0))
-                        }
-                        crossed?.let { section ->
-                            val following = classicStickyPositions.entries.firstOrNull {
-                                it.key.length == 1 && it.value > section.value
-                            }
-                            val headerHeightPx = with(LocalDensity.current) {
-                                (64f * classicUnit).dp.toPx()
-                            }
-                            val followingOffset = following?.let { next ->
-                                appsState.layoutInfo.visibleItemsInfo
-                                    .firstOrNull { it.index == next.value }?.offset?.toFloat()
-                            }
-                            val upwardPushPx = if (followingOffset == null) 0f
-                                else (followingOffset - headerHeightPx).coerceAtMost(0f)
+                    // The next letter pushes the sticky letter off-screen. The
+                    // list is clipped underneath so the real wallpaper remains visible.
+                    stickySection?.let { section ->
                             Row(
                                 Modifier.offset(
                                     x = appListContentLeftCssPx.dp,
                                     y = (24f * classicUnit).dp +
-                                        with(LocalDensity.current) { upwardPushPx.toDp() },
+                                        with(LocalDensity.current) { stickyUpwardPushPx.toDp() },
                                 ).fillMaxWidth()
                                     .height((64f * classicUnit).dp)
-                                    .background(Color.Black)
                                     .graphicsLayer {
                                         alpha = 1f - .5f * classicAppMenuDepth
                                         scaleX = 1f - .02f * classicAppMenuDepth
@@ -2057,7 +2073,6 @@ fun PhoneLauncherSurface(
                                     )
                                 }
                             }
-                        }
                     }
                     if (isClassicPhone) {
                         ClassicPhoneSearchField(
@@ -2822,6 +2837,17 @@ private fun PhoneStartGrid(
                     )
                     val displacedTop = tileTop +
                         if (slotMovesForFolder(index)) displacementHeight else 0.dp
+                    val pictureCrop = if (tilePicture && mode == LauncherUiMode.PHONE_8) {
+                        PhoneTilePictureCrop(
+                            leftPx = (side + (cell + gap) * pos.column).value * density,
+                            topPx = photoOriginYPx + slotTopPx(index, cellStepPx),
+                            gridWidthPx = gridWidthForPhoto.value * density,
+                            gridHeightPx = sharedPhotoHeightPx ?: ((cell + gap) * heightRows).value * density,
+                            widthPx = (cell * pos.columns + gap * (pos.columns - 1)).value * density,
+                            heightPx = (cell * pos.rows + gap * (pos.rows - 1)).value * density,
+                            extendOutsideGrid = displayedFolder != null || onDragOutside != null,
+                        )
+                    } else null
                     PhoneTile(
                         tile = tile, mode = mode,
                         launchMotionMode = launchMotionMode,
@@ -2903,7 +2929,9 @@ private fun PhoneStartGrid(
                             // and retain the normal originating-tile launch animation.
                             if (expandedFolder != null &&
                                 tile.id != expandedFolder.folder.id) expandedFolder.onDismiss()
-                            else onClick(renderedTile, rect)
+                            else onClick(
+                                renderedTile.copy(phonePictureCrop = pictureCrop), rect,
+                            )
                         },
                         onPressStart = if (mode == LauncherUiMode.PHONE_8 &&
                             classicEditing && !isSelectedForEdit) {
@@ -3410,9 +3438,10 @@ private fun PhoneTile(
         backgroundContent = if (tilePictureContent != null) {
             {
                 tilePictureContent {
-                    // Counter-transform wallpaper pixels ONLY, after the moving
-                    // tile's clip. Icons, text and outer tile keep their
-                    // existing launch/return choreography completely unchanged.
+                    // Only the selected WP8.1 tile carries its original crop
+                    // through launch/return. Other tiles keep the static
+                    // wallpaper-through-moving-tiles effect.
+                    if (mode == LauncherUiMode.PHONE_8 && selectedTile) null else {
                     val motion = currentMotion()
                     val forward = if (
                         if (exiting) launchMotionMode == LauncherUiMode.PHONE_8
@@ -3432,6 +3461,7 @@ private fun PhoneTile(
                         }
                     }
                     PlatformMatrix().takeIf { forward.invert(it) }
+                    }
                 }
             }
         } else if (brandedBackground != null) {
@@ -3581,6 +3611,7 @@ internal fun PhoneLaunchSourceFace(
     // complementary layers, so they never appear as two competing tiles.
     val viewportWidth = context.resources.displayMetrics.widthPixels.toFloat()
     val viewportHeight = context.resources.displayMetrics.heightPixels.toFloat()
+    val pictureCrop = tile.phonePictureCrop
 
     if (backgroundOnly) {
         // A story morph paints the expanding ACCENT face in its main plane and
@@ -3591,10 +3622,12 @@ internal fun PhoneLaunchSourceFace(
                 com.flivoro.tile8auncher.ui.components.PhoneTilePicture(
                     modifier = Modifier.fillMaxSize(),
                     wallpaperStyle = wallpaperStyle,
-                    tileLeftPx = sourceBounds.left,
-                    tileTopPx = sourceBounds.top,
-                    gridWidthPx = viewportWidth,
-                    gridHeightPx = viewportHeight,
+                    tileLeftPx = pictureCrop?.leftPx ?: sourceBounds.left,
+                    tileTopPx = pictureCrop?.topPx ?: sourceBounds.top,
+                    gridWidthPx = pictureCrop?.gridWidthPx ?: viewportWidth,
+                    gridHeightPx = pictureCrop?.gridHeightPx ?: viewportHeight,
+                    extendOutsideGrid = pictureCrop?.extendOutsideGrid ?: false,
+                    sourceCropSizePx = pictureCrop?.let { Size(it.widthPx, it.heightPx) },
                 )
             } else if (richBackground != null) {
                 androidx.compose.foundation.Image(
@@ -3656,10 +3689,12 @@ internal fun PhoneLaunchSourceFace(
                         alpha = 1f - sourceColorArrival(launchProgress())
                     },
                     wallpaperStyle = wallpaperStyle,
-                    tileLeftPx = sourceBounds.left,
-                    tileTopPx = sourceBounds.top,
-                    gridWidthPx = viewportWidth,
-                    gridHeightPx = viewportHeight,
+                    tileLeftPx = pictureCrop?.leftPx ?: sourceBounds.left,
+                    tileTopPx = pictureCrop?.topPx ?: sourceBounds.top,
+                    gridWidthPx = pictureCrop?.gridWidthPx ?: viewportWidth,
+                    gridHeightPx = pictureCrop?.gridHeightPx ?: viewportHeight,
+                    extendOutsideGrid = pictureCrop?.extendOutsideGrid ?: false,
+                    sourceCropSizePx = pictureCrop?.let { Size(it.widthPx, it.heightPx) },
                 )
             } else if (richBackground != null) {
                 androidx.compose.foundation.Image(
