@@ -69,10 +69,11 @@ enum class AppIconStyle {
     WHITE_MONOCHROME,
 }
 
-/** The two Start picture treatments offered by Windows 10 Mobile. */
+/** Phone Start background treatments. Existing persisted picture names remain unchanged. */
 enum class PhoneBackgroundStyle(val displayName: String) {
     FULL_SCREEN("Full screen picture"),
     TILE_PICTURE("Tile picture"),
+    NO_WALLPAPER("No wallpaper (accent tiles)"),
 }
 
 /** Process-local signals for feature changes that visible launcher surfaces should re-read. */

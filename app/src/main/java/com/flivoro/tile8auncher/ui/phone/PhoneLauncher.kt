@@ -416,7 +416,15 @@ fun PhoneLauncherSurface(
     val exitUsesClassic = if (isLaunching) exitMotionMode == LauncherUiMode.PHONE_8
         else mode == LauncherUiMode.PHONE_8
     val densityScale = LocalDensity.current.density
-    val accent = StartPersonalization.wallpaperAccentColor
+    val densityRevision = LauncherFeatureRuntime.launcherModeRevision
+    val backgroundStyle = remember(mode, densityRevision) {
+        LauncherFeatureStore.backgroundStyle(context, mode)
+    }
+    val noWallpaper = backgroundStyle == PhoneBackgroundStyle.NO_WALLPAPER
+    val themeAccentArgb = if (noWallpaper) StartPersonalization.accentArgb
+        else StartPersonalization.wallpaperAccentArgb
+    val accent = if (noWallpaper) StartPersonalization.accentColor
+        else StartPersonalization.wallpaperAccentColor
     val catalog = remember(sections, tiles) {
         val originals = sections.flatMap(AppSection::apps)
         // Do not inject a synthetic app into the isolated Compose motion fixtures.
@@ -507,11 +515,7 @@ fun PhoneLauncherSurface(
     }
     val foldersById = remember(phoneFolders) { phoneFolders.associateBy(PhoneFolder::id) }
     var openFolderId by rememberSaveable(mode) { mutableStateOf<String?>(null) }
-    val densityRevision = LauncherFeatureRuntime.launcherModeRevision
-    val phoneTilePictureMode = remember(mode, densityRevision) {
-        LauncherFeatureStore.backgroundStyle(context, mode) ==
-            PhoneBackgroundStyle.TILE_PICTURE
-    }
+    val phoneTilePictureMode = backgroundStyle == PhoneBackgroundStyle.TILE_PICTURE
     // Every wallpaper style, including procedural purple (0), supports tile pictures.
     // The cached procedural raster is supplied by PhoneTilePicture for style 0.
     val effectiveTilePictureMode = phoneTilePictureMode
@@ -740,10 +744,10 @@ fun PhoneLauncherSurface(
         // the package is user-installed or a system app. Only the default
         // Phone/Messages Metro launchers intentionally follow the theme accent.
         colorValue = when {
-            appRoles.glyph(app.packageName, app.label) != null ->
-                StartPersonalization.wallpaperAccentArgb
+            noWallpaper || appRoles.glyph(app.packageName, app.label) != null ->
+                themeAccentArgb
             else -> appsRepository.getDiscoTileAccentColor(app.packageName)
-                ?: StartPersonalization.wallpaperAccentArgb
+                ?: themeAccentArgb
         },
         tileType = if (app.packageName == MOSAIC_SETTINGS_ID)
             com.flivoro.tile8auncher.data.TileType.SETTINGS
@@ -759,7 +763,7 @@ fun PhoneLauncherSurface(
                     id = folder.id,
                     title = folder.name,
                     size = TileSize.MEDIUM,
-                    colorValue = StartPersonalization.wallpaperAccentArgb,
+                    colorValue = themeAccentArgb,
                     iconGlyph = "folder",
                 )
             }
@@ -770,23 +774,21 @@ fun PhoneLauncherSurface(
             // WP8.1 and W10M are skins of the same pinned workspace:
             // default Metro tiles follow the accent in both modes, while
             // app-brand colors and user-picked colors remain untouched.
-            colorValue = if (usesPhoneThemeAccent(
-                source.id, source.title,
-                PhoneLayoutStore.hasCustomColor(context, mode, source.id),
-            )) StartPersonalization.wallpaperAccentArgb
-            else PhoneLayoutStore.color(context, mode, source),
+            colorValue = if (!PhoneLayoutStore.hasCustomColor(context, mode, source.id) &&
+                (noWallpaper || usesPhoneThemeAccent(source.id, source.title, false))
+            ) themeAccentArgb else PhoneLayoutStore.color(context, mode, source),
         )
     }
 
     // Accent is snapshot-backed: include it in memoization so changing the
     // selected theme recolors the Start tiles immediately without relaunch.
-    val currentAccentArgb = StartPersonalization.wallpaperAccentArgb
+    val currentAccentArgb = themeAccentArgb
     val phoneTiles = remember(order, tiles, catalog, phoneRevision, folderRevision,
-        currentAccentArgb) {
+        currentAccentArgb, noWallpaper) {
         order.mapNotNull { id -> tileFor(id) }
     }
     val folderPreviews = remember(phoneFolders, catalog, tiles, phoneRevision,
-        currentAccentArgb) {
+        currentAccentArgb, noWallpaper) {
         phoneFolders.associate { folder ->
             folder.id to folder.children.mapNotNull { id -> tileFor(id) }
         }
@@ -1015,7 +1017,7 @@ fun PhoneLauncherSurface(
         .testTag("phone-navigation-state")
         .semantics { stateDescription = motionHomeRequest.toString() }
         .onGloballyPositioned { surfaceBounds = it.boundsInWindow() }) {
-        if (!effectiveTilePictureMode) {
+        if (backgroundStyle == PhoneBackgroundStyle.FULL_SCREEN) {
             Box(Modifier.fillMaxSize().graphicsLayer {
                 alpha = (if (exitUsesMobile) mobileWallpaperAlpha() else 1f) *
                     (1f - borrowedDesktopRetreat().coerceIn(0f, 1f))
@@ -1756,14 +1758,16 @@ fun PhoneLauncherSurface(
                                     val manuallyColored = if (isTen && startAppTile != null)
                                         PhoneLayoutStore.hasCustomColor(context, mode, startAppTile.id)
                                     else false
-                                    val rowColor = if (isTen && startAppTile != null)
+                                    val rowColor = if (noWallpaper) themeAccentArgb
+                                    else if (isTen && startAppTile != null)
                                         resolvePhoneTileBackgroundArgb(
                                             startAppTile.id, startAppTile.title,
                                             startAppTile.colorValue, visual.accent,
                                             manuallyColored, discoLayered,
                                         )
                                     else null
-                                    val showBrandBackground = if (isTen && startAppTile != null)
+                                    val showBrandBackground = if (noWallpaper) false
+                                    else if (isTen && startAppTile != null)
                                         canUsePhoneBrandColor(
                                             startAppTile.id, startAppTile.title,
                                             manuallyColored, discoLayered,
@@ -1914,7 +1918,8 @@ fun PhoneLauncherSurface(
                                             .then(if (isClassicPhone) Modifier.padding((5f * classicUnit).dp) else Modifier)
                                             .size(plateSideDp.dp)
                                             .background(
-                                                if (isTen) Color(rowColor ?: StartPersonalization.wallpaperAccentArgb)
+                                                if (noWallpaper) accent
+                                                else if (isTen) Color(rowColor ?: themeAccentArgb)
                                                 else if (discoLayered) visual.accent
                                                     ?.let { Color(it) } ?: accent else accent
                                             ), contentAlignment = Alignment.Center) {
@@ -3186,7 +3191,9 @@ private fun PhoneStartGrid(
                                 chromeScene)
                             .graphicsLayer { alpha = folderMotion.headerOpacity }
                             .background(if (mode == LauncherUiMode.PHONE_8)
-                                StartPersonalization.wallpaperAccentColor else PhoneFolderDividerStyle.color)
+                                (if (LauncherFeatureStore.backgroundStyle(LocalContext.current, mode) ==
+                                     PhoneBackgroundStyle.NO_WALLPAPER) StartPersonalization.accentColor
+                                 else StartPersonalization.wallpaperAccentColor) else PhoneFolderDividerStyle.color)
                             .testTag("phone-folder-bottom-divider"))
                     }
                 }
@@ -3247,6 +3254,10 @@ private fun PhoneTile(
     }
     val classicPrimaryAppTile = tile.id.startsWith("phone_app_") && roleGlyph != null
     val userChoseColor = PhoneLayoutStore.hasCustomColor(context, mode, tile.id)
+    val solidAccent = remember(mode, LauncherFeatureRuntime.launcherModeRevision) {
+        LauncherFeatureStore.backgroundStyle(context, mode) == PhoneBackgroundStyle.NO_WALLPAPER
+    }
+    val manualAccent = StartPersonalization.accentArgb.takeIf { solidAccent }
     // Keep W10M on the same WP8.1 tile-color policy, including the
     // stock Metro accent, manual overrides and remembered brand plate.
     val allowClassicBrandColor = canUsePhoneBrandColor(
@@ -3256,6 +3267,7 @@ private fun PhoneTile(
         tile.id, tile.title, tile.colorValue,
         visual.accent.takeIf { !tile.packageName.isNullOrBlank() },
         userChoseColor, layered, StartPersonalization.wallpaperAccentArgb,
+        solidAccent = manualAccent,
     )
     val resolvedTile = if (resolvedColor != tile.colorValue)
         tile.copy(colorValue = resolvedColor) else tile
@@ -3275,7 +3287,7 @@ private fun PhoneTile(
     } else null
     val faceTile = if (wp81NativeGlyph != null)
         resolvedTile.copy(iconGlyph = wp81NativeGlyph) else resolvedTile
-    val brandedBackground = if (allowClassicBrandColor &&
+    val brandedBackground = if (!solidAccent && allowClassicBrandColor &&
         !userChoseColor && tilePictureContent == null && layered)
         visual.richBackground else null
 
@@ -3574,11 +3586,16 @@ internal fun PhoneLaunchSourceFace(
         (mode == LauncherUiMode.PHONE_8 || sourceOrigin == LaunchOrigin.ALL_APPS) && layered,
         refreshInBackground = false,
     )
-    val customColor = PhoneLayoutStore.hasCustomColor(context, mode, tile.id)
+    val solidAccent = remember(mode, LauncherFeatureRuntime.launcherModeRevision) {
+        LauncherFeatureStore.backgroundStyle(context, mode) == PhoneBackgroundStyle.NO_WALLPAPER
+    }
+    val customColor = (!solidAccent || sourceOrigin == LaunchOrigin.START) &&
+        PhoneLayoutStore.hasCustomColor(context, mode, tile.id)
     val resolvedColor = resolvePhoneTileBackgroundArgb(
         tile.id, tile.title, tile.colorValue,
         visual.accent.takeIf { !tile.packageName.isNullOrBlank() },
         customColor, layered, StartPersonalization.wallpaperAccentArgb,
+        solidAccent = StartPersonalization.accentArgb.takeIf { solidAccent },
     )
     val nativeGlyph = remember(context, mode, tile.packageName, tile.title) {
         if (mode == LauncherUiMode.PHONE_8 && tile.id.startsWith("phone_app_"))
@@ -3603,7 +3620,7 @@ internal fun PhoneLaunchSourceFace(
         else -> 1.22f
     }
     val richBackground = if (
-        canUsePhoneBrandColor(tile.id, tile.title, customColor, layered) &&
+        !solidAccent && canUsePhoneBrandColor(tile.id, tile.title, customColor, layered) &&
         !customColor && layered
     ) visual.richBackground else null
     // Match the visible Start face at t=0 and settle on this tile's own

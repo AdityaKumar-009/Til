@@ -313,11 +313,18 @@ class MainActivity : ComponentActivity() {
                                 com.flivoro.tile8auncher.ui.phone.resolvePhoneTileBackgroundArgb(
                                     tile.id, tile.title, tile.colorValue,
                                     tile.packageName?.let(appsRepository::getDiscoTileAccentColor),
-                                    com.flivoro.tile8auncher.ui.phone.PhoneLayoutStore
-                                        .hasCustomColor(this@MainActivity, uiMode, tile.id),
+                                    (origin == LaunchOrigin.START ||
+                                        LauncherFeatureStore.backgroundStyle(this@MainActivity, uiMode) !=
+                                            PhoneBackgroundStyle.NO_WALLPAPER) &&
+                                        com.flivoro.tile8auncher.ui.phone.PhoneLayoutStore
+                                            .hasCustomColor(this@MainActivity, uiMode, tile.id),
                                     LauncherFeatureStore.appIconStyle(this@MainActivity) ==
                                         com.flivoro.tile8auncher.features.AppIconStyle.DISCO_LAYERED,
                                     StartPersonalization.wallpaperAccentArgb,
+                                    solidAccent = StartPersonalization.accentArgb.takeIf {
+                                        LauncherFeatureStore.backgroundStyle(this@MainActivity, uiMode) ==
+                                            PhoneBackgroundStyle.NO_WALLPAPER
+                                    },
                                 )
                             } else tile.colorValue
                             val launchTile = if (launchColor != tile.colorValue)

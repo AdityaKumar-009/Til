@@ -37,7 +37,10 @@ internal fun resolvePhoneTileBackgroundArgb(
     manualColor: Boolean,
     discoLayered: Boolean,
     wallpaperAccent: Long? = null,
+    solidAccent: Long? = null,
 ): Long = when {
+    // Accent-only Start never inherits a hidden photo or app-brand color.
+    solidAccent != null && !manualColor -> solidAccent
     // Stock Lumia/Metro tiles and the Phone/Messages shortcuts track the
     // wallpaper-derived accent unless the user chose a tile color explicitly.
     usesPhoneThemeAccent(tileId, title, manualColor) && wallpaperAccent != null ->

@@ -51,6 +51,23 @@ class PhoneAppearancePolicyTest {
             manualColor = false, discoLayered = true))
     }
 
+    @Test fun accentOnlyUsesManualThemeInsteadOfHiddenWallpaperOrBrand() {
+        val manualAccent = 0xFF1BA1E2L
+        val hiddenWallpaper = 0xFF5133ABL
+        val brand = 0xFFE51400L
+        val customTile = 0xFF60A917L
+        for (id in listOf("tile_settings", "phone_app_camera", "phone_folder_1")) {
+            assertEquals(manualAccent, resolvePhoneTileBackgroundArgb(
+                id, "Camera", customTile, brand, manualColor = false,
+                discoLayered = true, wallpaperAccent = hiddenWallpaper,
+                solidAccent = manualAccent))
+            assertEquals(customTile, resolvePhoneTileBackgroundArgb(
+                id, "Camera", customTile, brand, manualColor = true,
+                discoLayered = true, wallpaperAccent = hiddenWallpaper,
+                solidAccent = manualAccent))
+        }
+    }
+
     @Test fun mobileAllAppsIconsUseTheExactClassicArtworkRatio() {
         assertEquals(30f, phoneAllAppsGlyphSizeDp(52f), .0001f)
         assertEquals(45f * 30f / 52f, phoneAllAppsGlyphSizeDp(45f), .0001f)
