@@ -521,7 +521,8 @@ fun PhoneLauncherSurface(
     val effectiveTilePictureMode = phoneTilePictureMode
     val columns = remember(mode, densityRevision) { LauncherFeatureStore.phoneSmallColumns(context, mode) }
     val tileOpacity = remember(mode, densityRevision) {
-        if (isTen) LauncherFeatureStore.phoneTileOpacity(context) else 1f
+        if (noWallpaper) 1f
+        else if (isTen) LauncherFeatureStore.phoneTileOpacity(context) else 1f
     }
     val appsState = rememberLazyListState()
     // The sticky overlay is a sibling of the scroll pane. The latest
@@ -1067,8 +1068,9 @@ fun PhoneLauncherSurface(
                         val retreat = if (borrowedDesktopOrigin == LaunchOrigin.START)
                             borrowedDesktopRetreat().coerceIn(0f, 1f) else 0f
                         alpha = 1f - retreat
-                        scaleX = 1f - .12f * retreat
-                        scaleY = 1f - .12f * retreat
+                        // Photo tiles apply the retreat locally, with a stationary photo.
+                        scaleX = if (effectiveTilePictureMode) 1f else 1f - .12f * retreat
+                        scaleY = if (effectiveTilePictureMode) 1f else 1f - .12f * retreat
                     },
                 ) {
                     Column(Modifier.fillMaxSize().elasticVerticalScroll(
@@ -1096,6 +1098,11 @@ fun PhoneLauncherSurface(
                             tileOpacity = tileOpacity,
                             wallpaperStyle = wallpaperStyle,
                             mobileTilePictureMode = effectiveTilePictureMode,
+                            pictureRetreatScale = {
+                                if (borrowedDesktopOrigin == LaunchOrigin.START)
+                                    1f - .12f * borrowedDesktopRetreat().coerceIn(0f, 1f)
+                                else 1f
+                            },
                             appsRepository = appsRepository,
                             editingTileId = editing.takeIf { !showApps },
                             deletingTileId = deletingTileId,
@@ -2490,6 +2497,7 @@ private fun PhoneStartGrid(
     tileOpacity: Float,
     wallpaperStyle: Int,
     mobileTilePictureMode: Boolean,
+    pictureRetreatScale: () -> Float = { 1f },
     appsRepository: AppsRepository,
     editingTileId: String?,
     deletingTileId: String?,
@@ -2842,7 +2850,7 @@ private fun PhoneStartGrid(
                     )
                     val displacedTop = tileTop +
                         if (slotMovesForFolder(index)) displacementHeight else 0.dp
-                    val pictureCrop = if (tilePicture && mode == LauncherUiMode.PHONE_8) {
+                    val pictureCrop = if (tilePicture) {
                         PhoneTilePictureCrop(
                             leftPx = (side + (cell + gap) * pos.column).value * density,
                             topPx = photoOriginYPx + slotTopPx(index, cellStepPx),
@@ -2877,6 +2885,7 @@ private fun PhoneStartGrid(
                         elapsedMillis = elapsedMillis,
                         selectedTile = launchingTileId == tile.id,
                         tileOpacity = if (tilePicture) 0f else tileOpacity,
+                        pictureRetreatScale = pictureRetreatScale,
                         tilePictureContent = if (tilePicture) {
                             { inverseTileProjection ->
                                 com.flivoro.tile8auncher.ui.components.PhoneTilePicture(
@@ -3152,7 +3161,8 @@ private fun PhoneStartGrid(
                             resumeUsesBackMotion = resumeUsesBackMotion, mode = mode,
                             launchMotionMode = launchMotionMode, hideOriginalTileId = hideOriginalTileId,
                             tileOpacity = tileOpacity, wallpaperStyle = wallpaperStyle,
-                            mobileTilePictureMode = mobileTilePictureMode, appsRepository = appsRepository,
+                            mobileTilePictureMode = mobileTilePictureMode,
+                            pictureRetreatScale = pictureRetreatScale, appsRepository = appsRepository,
                             editingTileId = editingTileId, deletingTileId = deletingTileId,
                             onResizeTile = onResizeTile, onUnpinTile = folder.onRemoveChild,
                             onMoveTile = folder.onReorderChild, onMergeTile = folder.onReorderChild,
@@ -3222,6 +3232,7 @@ private fun PhoneTile(
     elapsedMillis: () -> Int,
     selectedTile: Boolean,
     tileOpacity: Float,
+    pictureRetreatScale: () -> Float = { 1f },
     tilePictureContent: (@Composable (inverseTileProjection: () -> PlatformMatrix?) -> Unit)? = null,
     repository: AppsRepository,
     modifier: Modifier,
@@ -3238,6 +3249,7 @@ private fun PhoneTile(
     // Reuse these only in this tile's UI-thread drawing callbacks. Each tile has
     // its own set, so sibling projections cannot clobber one another.
     val nativeProjection = remember(tile.id) { PlatformMatrix() }
+    val photoTransforms = remember(tile.id) { PhonePhotoTransforms() }
     val projectionFrom = remember(tile.id) { FloatArray(8) }
     val projectionTo = remember(tile.id) { FloatArray(8) }
     val density = LocalDensity.current.density
@@ -3374,6 +3386,24 @@ private fun PhoneTile(
         )
     }
 
+    // Use exactly the same forward matrix to draw the moving mask and
+    // its inverse to sample the shared wallpaper in both native phone modes.
+    fun nativePhotoMatrix(width: Float, height: Float): PlatformMatrix {
+        val motion = currentMotion()
+        return if (if (exiting) launchMotionMode == LauncherUiMode.PHONE_8
+            else mode == LauncherUiMode.PHONE_8) {
+            tileProjectionMatrix(width, height, motion)
+        } else PlatformMatrix().apply {
+            setScale(motion.scale, motion.scale, width * motion.pivotX, height * .5f)
+            postTranslate(motion.translationXPx, motion.translationYPx)
+        }
+    }
+    fun retreatMatrix(): PlatformMatrix = PlatformMatrix().apply {
+        val scale = pictureRetreatScale()
+        setScale(scale, scale, viewportBounds.center.x - bounds.left,
+            viewportBounds.center.y - bounds.top)
+    }
+
     WindowsTileFace(
         tile = faceTile,
         appIcon = icon,
@@ -3450,30 +3480,13 @@ private fun PhoneTile(
         backgroundContent = if (tilePictureContent != null) {
             {
                 tilePictureContent {
-                    // Only the selected WP8.1 tile carries its original crop
-                    // through launch/return. Other tiles keep the static
-                    // wallpaper-through-moving-tiles effect.
-                    if (mode == LauncherUiMode.PHONE_8 && selectedTile) null else {
-                    val motion = currentMotion()
-                    val forward = if (
-                        if (exiting) launchMotionMode == LauncherUiMode.PHONE_8
-                        else mode == LauncherUiMode.PHONE_8
-                    ) {
-                        tileProjectionMatrix(
-                            bounds.width.coerceAtLeast(1f),
-                            bounds.height.coerceAtLeast(1f),
-                            motion,
-                        )
-                    } else {
-                        PlatformMatrix().apply {
-                            val px = bounds.width * motion.pivotX
-                            val py = bounds.height * .5f
-                            setScale(motion.scale, motion.scale, px, py)
-                            postTranslate(motion.translationXPx, motion.translationYPx)
-                        }
-                    }
+                    val width = bounds.width.coerceAtLeast(1f)
+                    val height = bounds.height.coerceAtLeast(1f)
+                    val forward = retreatMatrix()
+                    photoTransforms.story?.invoke(width, height)?.let(forward::preConcat)
+                    forward.preConcat(nativePhotoMatrix(width, height))
+                    photoTransforms.press?.invoke(width, height)?.let(forward::preConcat)
                     PlatformMatrix().takeIf { forward.invert(it) }
-                    }
                 }
             }
         } else if (brandedBackground != null) {
@@ -3496,13 +3509,30 @@ private fun PhoneTile(
         // Native glyphs and labels remain attached to the tile face throughout its turn.
         innerModifier = Modifier,
         modifier = modifier
-            .storyLaunchActor(tile.id, LaunchOrigin.START)
+            .then(if (tilePictureContent != null) Modifier.drawWithContent {
+                val canvas = drawContext.canvas.nativeCanvas
+                val save = canvas.save()
+                canvas.concat(retreatMatrix())
+                drawContent()
+                canvas.restoreToCount(save)
+            } else Modifier)
+            .storyLaunchActor(tile.id, LaunchOrigin.START,
+                photoTransforms = photoTransforms.takeIf { tilePictureContent != null })
             .onGloballyPositioned {
                 // boundsInWindow clips partially visible tiles, moving their apparent centre.
                 // The zoom anchor must use the full, untransformed tile geometry.
                 bounds = Rect(it.positionInWindow(), Size(it.size.width.toFloat(), it.size.height.toFloat()))
             }
-            .then(if (if (exiting) launchMotionMode == LauncherUiMode.PHONE_8
+            .then(if (tilePictureContent != null) Modifier
+                .graphicsLayer { alpha = currentMotion().alpha }
+                .drawWithContent {
+                    val canvas = drawContext.canvas.nativeCanvas
+                    val save = canvas.save()
+                    canvas.concat(nativePhotoMatrix(size.width, size.height))
+                    drawContent()
+                    canvas.restoreToCount(save)
+                }
+            else if (if (exiting) launchMotionMode == LauncherUiMode.PHONE_8
                 else mode == LauncherUiMode.PHONE_8) {
                 Modifier.graphicsLayer {
                     alpha = currentMotion().alpha
@@ -3541,6 +3571,7 @@ private fun PhoneTile(
                 onClick = { bounds -> onClick(faceTile, bounds) },
                 onLongClick = onLongClick,
                 onPressStart = onPressStart,
+                photoTransforms = photoTransforms.takeIf { tilePictureContent != null },
                 // A W10M Live Folder uses its own inline fold/unfold motion.
                 // The generic toolkit press retains a depressed 3D plane for
                 // 200ms, which clashes with quick taps and reverse openings.

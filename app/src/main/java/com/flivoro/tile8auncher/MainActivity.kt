@@ -303,7 +303,9 @@ class MainActivity : ComponentActivity() {
                                     PhoneBackgroundStyle.TILE_PICTURE
                             val initialOpacity = if (tilePicture) 0f
                                 else if (isPhone && origin == LaunchOrigin.START &&
-                                    uiMode == LauncherUiMode.MOBILE_10)
+                                    uiMode == LauncherUiMode.MOBILE_10 &&
+                                    LauncherFeatureStore.backgroundStyle(this@MainActivity, uiMode) !=
+                                        PhoneBackgroundStyle.NO_WALLPAPER)
                                     LauncherFeatureStore.phoneTileOpacity(this@MainActivity)
                                 else 1f
                             // Resolve the *same* tile color as the phone Start renderer;

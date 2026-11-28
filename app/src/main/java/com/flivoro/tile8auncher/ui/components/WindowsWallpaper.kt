@@ -76,8 +76,9 @@ fun PhoneTilePicture(
     val paint = remember {
         Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     }
-    val extendedShader = remember(bitmap) {
-        bitmap?.let { BitmapShader(it, Shader.TileMode.MIRROR, Shader.TileMode.MIRROR) }
+    val extendedShader = remember(bitmap, extendOutsideGrid) {
+        val edge = if (extendOutsideGrid) Shader.TileMode.MIRROR else Shader.TileMode.CLAMP
+        bitmap?.let { BitmapShader(it, edge, edge) }
     }
     val shaderMatrix = remember { Matrix() }
     androidx.compose.foundation.Canvas(modifier) {
@@ -103,9 +104,9 @@ fun PhoneTilePicture(
                 // transformed back into the unchanged Start wallpaper plane.
                 // This is Disco's static-wallpaper-through-moving-tiles effect.
                 inverseTileProjection?.invoke()?.let(native::concat)
-                if (extendOutsideGrid && extendedShader != null) {
-                    // In-bounds pixels are unchanged. Mirroring only supplies
-                    // pixels past the original plane for displaced folder tiles.
+                if ((extendOutsideGrid || inverseTileProjection != null) && extendedShader != null) {
+                    // Moving masks can reach beyond the bitmap. Extend edge
+                    // pixels instead of leaving holes; folders retain mirroring.
                     shaderMatrix.setScale(scale, scale)
                     shaderMatrix.postTranslate(x, y)
                     extendedShader.setLocalMatrix(shaderMatrix)

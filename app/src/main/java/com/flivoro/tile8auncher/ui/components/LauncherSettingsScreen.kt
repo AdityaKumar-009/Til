@@ -231,9 +231,7 @@ internal fun LauncherSettingsScreen(
                     if (mode != LauncherUiMode.DESKTOP) {
                         Spacer(Modifier.height(8.dp))
                         SettingsEyebrow("BACKGROUND PLACEMENT")
-                        PhoneBackgroundStyle.entries.filter {
-                            mode == LauncherUiMode.PHONE_8 || it != PhoneBackgroundStyle.NO_WALLPAPER
-                        }.forEach { style ->
+                        PhoneBackgroundStyle.entries.forEach { style ->
                             SettingsRadioRow(style.displayName,
                                 LauncherFeatureStore.backgroundStyle(context, mode) == style,
                                 tag = "background-${style.name}") {

@@ -36,6 +36,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import com.flivoro.tile8auncher.ui.phone.PhonePhotoTransforms
+import com.flivoro.tile8auncher.ui.phone.phonePhotoPlane
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -127,7 +130,9 @@ internal fun Modifier.storyLaunchActor(
     id: String,
     origin: LaunchOrigin,
     sourceCandidate: Boolean = true,
+    photoTransforms: PhonePhotoTransforms? = null,
 ): Modifier {
+    photoTransforms?.story = null
     val scene = LocalStoryLaunchScene.current ?: return this
     if (scene.state.origin != origin) return this
     var bounds by remember(id) { mutableStateOf(Rect.Zero) }
@@ -157,6 +162,20 @@ internal fun Modifier.storyLaunchActor(
     }
     fun ownsSource(): Boolean = potentialSource && (scene.sourceOwner === token ||
         (scene.sourceOwner == null && scene.matchesSourceBounds(bounds)))
+    fun photoStoryMatrix(width: Float, height: Float): android.graphics.Matrix {
+        val viewport = scene.viewport
+        if (ownsSource() || viewport.width <= 1f || viewport.height <= 1f)
+            return android.graphics.Matrix()
+        val motion = StoryLaunchMotion.neighborAtTravel(
+            scene.state.masterLaunchAnimation, scene.traveledPhase, bounds,
+            StoryLaunchMotion.source(
+                scene.capturedSourceBounds.takeIf { it.width > 0f } ?: scene.state.sourceBounds,
+                viewport), viewport, returning = scene.returning)
+        return phonePhotoPlane(width, height, motion.scale, motion.rotationX,
+            motion.rotationY, motion.rotationZ, motion.pivotX, motion.pivotY,
+            motion.x, motion.y, maxOf(viewport.width * 3f, viewport.height * 2f))
+    }
+    photoTransforms?.story = ::photoStoryMatrix
     return measured.graphicsLayer {
         val viewport = scene.viewport
         if (ownsSource()) {
@@ -191,15 +210,17 @@ internal fun Modifier.storyLaunchActor(
                     scene.capturedSourceBounds.takeIf { it.width > 0f } ?: scene.state.sourceBounds, viewport), viewport,
                 returning = scene.returning)
             alpha = motion.alpha
-            translationX = motion.x
-            translationY = motion.y
-            scaleX = motion.scale
-            scaleY = motion.scale
-            rotationX = motion.rotationX
-            rotationY = motion.rotationY
-            rotationZ = motion.rotationZ
-            transformOrigin = TransformOrigin(motion.pivotX, motion.pivotY)
-            cameraDistance = maxOf(viewport.width * 3f, viewport.height * 2f)
+            if (photoTransforms == null) {
+                translationX = motion.x
+                translationY = motion.y
+                scaleX = motion.scale
+                scaleY = motion.scale
+                rotationX = motion.rotationX
+                rotationY = motion.rotationY
+                rotationZ = motion.rotationZ
+                transformOrigin = TransformOrigin(motion.pivotX, motion.pivotY)
+                cameraDistance = maxOf(viewport.width * 3f, viewport.height * 2f)
+            }
         }
     }.drawWithContent {
         if (ownsSource()) {
@@ -230,6 +251,12 @@ internal fun Modifier.storyLaunchActor(
                 scene.capturedSourceBounds = bounds
                 scene.sourceMeasured = true
             }
+        } else if (photoTransforms != null) {
+            val canvas = drawContext.canvas.nativeCanvas
+            val save = canvas.save()
+            canvas.concat(photoStoryMatrix(size.width, size.height))
+            drawContent()
+            canvas.restoreToCount(save)
         } else drawContent()
     }
 }

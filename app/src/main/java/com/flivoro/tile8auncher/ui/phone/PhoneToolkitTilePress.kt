@@ -12,6 +12,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -79,6 +81,7 @@ internal fun Modifier.phoneToolkitTilePress(
     onLongClick: () -> Unit,
     onPressStart: (() -> Unit)? = null,
     tiltEnabled: Boolean = true,
+    photoTransforms: PhonePhotoTransforms? = null,
 ): Modifier = composed {
     val latestOnClick by rememberUpdatedState(onClick)
     val latestOnLongClick by rememberUpdatedState(onLongClick)
@@ -113,6 +116,16 @@ internal fun Modifier.phoneToolkitTilePress(
             }
         }
     }
+    fun photoPressMatrix(width: Float, height: Float): android.graphics.Matrix {
+        val camera = maxOf(900f, 2f * width, 2f * height)
+        val active = enabled && tiltEnabled
+        return phonePhotoPlane(width, height,
+            scale = if (active) camera / (camera + depth.value) else 1f,
+            rotationX = if (active) rotX.value else 0f,
+            rotationY = if (active) rotY.value else 0f,
+            cameraDistance = camera)
+    }
+    photoTransforms?.press = ::photoPressMatrix
     this
         .onGloballyPositioned {
             coordinates = it
@@ -149,7 +162,13 @@ internal fun Modifier.phoneToolkitTilePress(
                 onLongPress = { latestOnLongClick() },
             )
         }
-        .graphicsLayer {
+        .then(if (photoTransforms != null) Modifier.drawWithContent {
+            val canvas = drawContext.canvas.nativeCanvas
+            val save = canvas.save()
+            canvas.concat(photoPressMatrix(size.width, size.height))
+            drawContent()
+            canvas.restoreToCount(save)
+        } else Modifier.graphicsLayer {
             rotationX = if (enabled && tiltEnabled) rotX.value else 0f
             rotationY = if (enabled && tiltEnabled) rotY.value else 0f
             val camera = maxOf(900f, 2f * bounds.width, 2f * bounds.height)
@@ -160,5 +179,5 @@ internal fun Modifier.phoneToolkitTilePress(
             scaleX = perspectiveScale
             scaleY = perspectiveScale
             cameraDistance = camera
-        }
+        })
 }

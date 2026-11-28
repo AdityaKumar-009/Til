@@ -116,9 +116,7 @@ internal fun PhoneNativeSettingsSurface(
                 }
             } else if (page == "Personalization" || page == "start+theme") {
                 Text(if (isTen) "Start" else "start background", color = accent, fontSize = 21.sp)
-                PhoneBackgroundStyle.entries.filter {
-                    !isTen || it != PhoneBackgroundStyle.NO_WALLPAPER
-                }.forEach { style ->
+                PhoneBackgroundStyle.entries.forEach { style ->
                     PhoneSettingsRow(style.displayName,
                         if (LauncherFeatureStore.backgroundStyle(context, mode) == style) "selected" else "") {
                         LauncherFeatureStore.setBackgroundStyle(context, mode, style)
