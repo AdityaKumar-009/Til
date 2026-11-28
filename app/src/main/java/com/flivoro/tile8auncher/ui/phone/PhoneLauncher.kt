@@ -3233,7 +3233,7 @@ private fun PhoneTile(
     selectedTile: Boolean,
     tileOpacity: Float,
     pictureRetreatScale: () -> Float = { 1f },
-    tilePictureContent: (@Composable (inverseTileProjection: () -> PlatformMatrix?) -> Unit)? = null,
+    tilePictureContent: (@Composable (inverseTileProjection: (Float, Float) -> PlatformMatrix?) -> Unit)? = null,
     repository: AppsRepository,
     modifier: Modifier,
     onClick: (TileModel, Rect) -> Unit,
@@ -3479,14 +3479,11 @@ private fun PhoneTile(
         backgroundAlpha = tileOpacity,
         backgroundContent = if (tilePictureContent != null) {
             {
-                tilePictureContent {
-                    val width = bounds.width.coerceAtLeast(1f)
-                    val height = bounds.height.coerceAtLeast(1f)
-                    val forward = retreatMatrix()
-                    photoTransforms.story?.invoke(width, height)?.let(forward::preConcat)
-                    forward.preConcat(nativePhotoMatrix(width, height))
-                    photoTransforms.press?.invoke(width, height)?.let(forward::preConcat)
-                    PlatformMatrix().takeIf { forward.invert(it) }
+                tilePictureContent { width, height ->
+                    inversePhonePhotoProjection(
+                        retreatMatrix(), photoTransforms.story?.invoke(width, height),
+                        nativePhotoMatrix(width, height), photoTransforms.press?.invoke(width, height),
+                    )
                 }
             }
         } else if (brandedBackground != null) {
@@ -3524,7 +3521,6 @@ private fun PhoneTile(
                 bounds = Rect(it.positionInWindow(), Size(it.size.width.toFloat(), it.size.height.toFloat()))
             }
             .then(if (tilePictureContent != null) Modifier
-                .graphicsLayer { alpha = currentMotion().alpha }
                 .drawWithContent {
                     val canvas = drawContext.canvas.nativeCanvas
                     val save = canvas.save()
@@ -3532,6 +3528,7 @@ private fun PhoneTile(
                     drawContent()
                     canvas.restoreToCount(save)
                 }
+                .graphicsLayer { alpha = currentMotion().alpha }
             else if (if (exiting) launchMotionMode == LauncherUiMode.PHONE_8
                 else mode == LauncherUiMode.PHONE_8) {
                 Modifier.graphicsLayer {

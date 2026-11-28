@@ -176,7 +176,11 @@ internal fun Modifier.storyLaunchActor(
             motion.x, motion.y, maxOf(viewport.width * 3f, viewport.height * 2f))
     }
     photoTransforms?.story = ::photoStoryMatrix
+    // Neighbor projection happens inside this layer for photo tiles. Avoid
+    // an intermediate offscreen clip at the original, unmoved tile rectangle.
     return measured.graphicsLayer {
+        if (photoTransforms != null && !ownsSource())
+            compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
         val viewport = scene.viewport
         if (ownsSource()) {
             // Blend the animated face into the very SAME physical source cell

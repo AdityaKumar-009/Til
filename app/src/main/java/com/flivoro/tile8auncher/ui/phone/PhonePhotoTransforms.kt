@@ -46,3 +46,12 @@ internal fun phonePhotoPlane(
     if (!matrix.setPolyToPoly(source, 0, target, 0, 4)) matrix.reset()
     return matrix
 }
+
+
+/** Android preConcat composes outer-to-inner in drawing order. The photo
+ * is sampled with the exact inverse of that complete moving mask. */
+internal fun inversePhonePhotoProjection(vararg layers: Matrix?): Matrix? {
+    val forward = Matrix()
+    layers.forEach { layer -> if (layer != null) forward.preConcat(layer) }
+    return Matrix().takeIf { forward.invert(it) }
+}

@@ -53,7 +53,7 @@ fun PhoneTilePicture(
     gridWidthPx: Float,
     gridHeightPx: Float,
     /** Undo the tile's animation matrix AFTER clipping to its moving face. */
-    inverseTileProjection: (() -> Matrix?)? = null,
+    inverseTileProjection: ((Float, Float) -> Matrix?)? = null,
     /** Keep the same wallpaper plane beyond its original Start grid while a folder is open. */
     extendOutsideGrid: Boolean = false,
     /** Scale the original tile fragment into the launch panel instead of sampling a new crop. */
@@ -103,7 +103,7 @@ fun PhoneTilePicture(
                 // The clip stays on the animated tile, while bitmap sampling is
                 // transformed back into the unchanged Start wallpaper plane.
                 // This is Disco's static-wallpaper-through-moving-tiles effect.
-                inverseTileProjection?.invoke()?.let(native::concat)
+                inverseTileProjection?.invoke(size.width, size.height)?.let(native::concat)
                 if ((extendOutsideGrid || inverseTileProjection != null) && extendedShader != null) {
                     // Moving masks can reach beyond the bitmap. Extend edge
                     // pixels instead of leaving holes; folders retain mirroring.
