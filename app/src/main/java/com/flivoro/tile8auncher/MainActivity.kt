@@ -378,6 +378,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        launcherStopped = true
         launcherResumed = false
         entranceRecovery.cancel()
         classicPhoneResumeGeneration++
@@ -410,11 +411,6 @@ class MainActivity : ComponentActivity() {
             flipState = FlipAnimationState()
             pendingLaunchIntent = null
         }
-    }
-
-    override fun onStop() {
-        super.onStop()
-        launcherStopped = true
     }
 
     private fun scheduleClassicPhoneResume() {
