@@ -21,6 +21,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -77,33 +80,68 @@ internal fun WallpaperCropEditor() {
                 Text("Opening picture…", color = Color(0xFF444444), modifier = Modifier.padding(12.dp))
                 TextButton(onClick = { StartPersonalization.cancelWallpaperCrop(context) }) { Text("Cancel") }
             } else {
-                Text("Drag to reposition. Pinch or use the slider to zoom.", color = Color(0xFF444444), fontSize = 13.sp)
+                Text("Drag the selection rectangle. Pinch or use the slider to resize it.",
+                    color = Color(0xFF444444), fontSize = 13.sp)
                 Spacer(Modifier.height(8.dp))
                 BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    val previewHeight = minOf(maxWidth / aspect, configuration.screenHeightDp.dp * .49f)
-                    val previewWidth = previewHeight * aspect
-                    Canvas(Modifier.size(previewWidth, previewHeight)
-                        .clipToBounds().border(1.dp, Color(0xFF777777))
+                    val stageHeight = configuration.screenHeightDp.dp * .49f
+                    Canvas(Modifier.fillMaxWidth().height(stageHeight)
+                        .clipToBounds().background(Color(0xFF202020))
+                        .border(1.dp, Color(0xFF777777))
                         .testTag("wallpaper-crop-preview")
-                        .pointerInput(pending.uri, busy) {
+                        .pointerInput(pending.uri, busy, aspect) {
                             if (!busy) detectTransformGestures { _, pan, zoomChange, _ ->
-                                if (crop.fit && zoomChange == 1f) return@detectTransformGestures
-                                val next = crop.copy(fit = false,
-                                    zoom = (crop.zoom * zoomChange).coerceIn(1f, 6f))
-                                val frame = wallpaperCropFrame(pending.bitmap.width.toFloat(),
-                                    pending.bitmap.height.toFloat(), size.width.toFloat(),
-                                    size.height.toFloat(), next)
-                                crop = next.copy(
-                                    panX = if (frame.overflowX > 0f)
-                                        (next.panX + pan.x / frame.overflowX).coerceIn(-1f, 1f) else 0f,
-                                    panY = if (frame.overflowY > 0f)
-                                        (next.panY + pan.y / frame.overflowY).coerceIn(-1f, 1f) else 0f)
+                                if (crop.fit) return@detectTransformGestures
+                                val next = crop.copy(zoom = (crop.zoom * zoomChange).coerceIn(1f, 6f))
+                                val selection = wallpaperCropSelection(
+                                    pending.bitmap.width.toFloat(), pending.bitmap.height.toFloat(),
+                                    size.width.toFloat(), size.height.toFloat(), aspect, next)
+                                crop = moveWallpaperCropSelection(next, selection, pan.x, pan.y)
                             }
                         }) {
-                        paintWallpaperCrop(drawContext.canvas.nativeCanvas, pending.bitmap,
-                            crop, size.width, size.height)
+                        val selection = wallpaperCropSelection(
+                            pending.bitmap.width.toFloat(), pending.bitmap.height.toFloat(),
+                            size.width, size.height, aspect, crop)
+                        val native = drawContext.canvas.nativeCanvas
+                        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                        // Draw every source pixel. Only the crop area is undimmed.
+                        if (crop.fit) drawRect(Color.Black, Offset(selection.left, selection.top),
+                            Size(selection.width, selection.height))
+                        native.drawBitmap(pending.bitmap, null, RectF(
+                            selection.imageLeft, selection.imageTop,
+                            selection.imageLeft + selection.imageWidth,
+                            selection.imageTop + selection.imageHeight), paint)
                         val shade = StartPersonalization.customWallpaperOverlay
-                        if (shade > 0f) drawRect(Color.Black.copy(alpha = shade))
+                        if (shade > 0f) drawRect(Color.Black.copy(alpha = shade),
+                            Offset(selection.imageLeft, selection.imageTop),
+                            Size(selection.imageWidth, selection.imageHeight))
+                        val dim = Color.Black.copy(alpha = .62f)
+                        fun dimRect(x: Float, y: Float, w: Float, h: Float) {
+                            if (w > 0f && h > 0f) drawRect(dim, Offset(x, y), Size(w, h))
+                        }
+                        dimRect(0f, 0f, size.width, selection.top)
+                        dimRect(0f, selection.bottom, size.width, size.height - selection.bottom)
+                        dimRect(0f, selection.top, selection.left, selection.height)
+                        dimRect(selection.right, selection.top, size.width - selection.right, selection.height)
+                        val edge = 1.5.dp.toPx()
+                        drawRect(Color.White, Offset(selection.left, selection.top),
+                            Size(selection.width, selection.height), style = Stroke(edge))
+                        val grid = Color.White.copy(alpha = .5f)
+                        for (i in 1..2) {
+                            val x = selection.left + selection.width * i / 3f
+                            val y = selection.top + selection.height * i / 3f
+                            drawLine(grid, Offset(x, selection.top), Offset(x, selection.bottom), 1.dp.toPx())
+                            drawLine(grid, Offset(selection.left, y), Offset(selection.right, y), 1.dp.toPx())
+                        }
+                        val handle = minOf(16.dp.toPx(), selection.width / 3f, selection.height / 3f)
+                        for ((x, y, sx, sy) in listOf(
+                            floatArrayOf(selection.left, selection.top, 1f, 1f),
+                            floatArrayOf(selection.right, selection.top, -1f, 1f),
+                            floatArrayOf(selection.left, selection.bottom, 1f, -1f),
+                            floatArrayOf(selection.right, selection.bottom, -1f, -1f))) {
+                            drawLine(Color.White, Offset(x, y), Offset(x + sx * handle, y), 3.dp.toPx())
+                            drawLine(Color.White, Offset(x, y), Offset(x, y + sy * handle), 3.dp.toPx())
+                        }
                     }
                 }
                 Slider(value = crop.zoom, onValueChange = {
@@ -116,7 +154,7 @@ internal fun WallpaperCropEditor() {
                         crop = WallpaperCropSpec(fit = !crop.fit)
                     }) { Text(if (crop.fit) "Fill screen" else "Fit entire picture") }
                 }
-                Text("This is the framing at the initial Start scroll position.",
+                Text("Only the bright rectangle is saved. Dimmed areas remain visible for framing.",
                     fontSize = 12.sp, color = Color(0xFF555555))
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End,

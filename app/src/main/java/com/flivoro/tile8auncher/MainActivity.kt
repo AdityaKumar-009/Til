@@ -171,6 +171,8 @@ class MainActivity : ComponentActivity() {
     private var pendingClassicHomeReturn = false
     private var classicExternalAppLaunched = false
     private var mobileExternalAppLaunched = false
+    private var desktopExternalAppLaunched = false
+    private var desktopStartSettled = false
     private var phoneReturnSourceTileId by mutableStateOf<String?>(null)
     private var phoneAllAppsVisible = false
     private var screenOffRequest by mutableIntStateOf(0)
@@ -365,6 +367,7 @@ class MainActivity : ComponentActivity() {
                     onOpenAppInfo = { packageName -> openAppInfo(packageName) },
                     onUninstallApp = { packageName -> uninstallApp(packageName) },
                     onPhonePageChanged = { phoneAllAppsVisible = it },
+                    onDesktopStartSettled = { desktopStartSettled = it },
                 )
                 // Activity-owned editor survives Settings/launch surface replacement.
                 WallpaperCropEditor()
@@ -408,32 +411,22 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun scheduleClassicPhoneResume() {
-        // src/script.js in DiscoLauncher defers activityResume -> onResume()
-        // for 200ms. Keep a black launcher surface in the meantime so the
-        // Android task switch cannot consume the native-style tile entrance.
-        entranceReady = false
-        val generation = ++classicPhoneResumeGeneration
-        entranceHandler.postDelayed({
-            if (generation != classicPhoneResumeGeneration || !launcherResumed) return@postDelayed
-            if (deviceRequiresEntranceGate() || startupEntrancePending) {
-                // A lock during this delay must transfer ownership of the hidden
-                // surface to unlock recovery, not abandon entranceReady=false.
-                beginStartupEntranceGate()
-                return@postDelayed
-            }
-
-            entranceKind = StartEntranceKind.RETURN
-            // Explicit Home enters from the right; returning from an app
-            // launched here uses the native Back turn from the left.
-            phoneResumeUsesBackMotion = classicExternalAppLaunched && !pendingClassicHomeReturn
-            classicExternalAppLaunched = false
-            entranceReady = true
-            entranceRequest++
-            if (pendingClassicHomeReturn) {
-                pendingClassicHomeReturn = false
-                homeRequest++
-            }
-        }, 200L)
+        // Start the genuine return on the next composed frame, without a
+        // forced 200ms hidden launcher window or a second HOME replay.
+        if (!launcherResumed) return
+        if (deviceRequiresEntranceGate() || startupEntrancePending) {
+            beginStartupEntranceGate()
+            return
+        }
+        entranceKind = StartEntranceKind.RETURN
+        phoneResumeUsesBackMotion = classicExternalAppLaunched && !pendingClassicHomeReturn
+        classicExternalAppLaunched = false
+        entranceReady = true
+        entranceRequest++
+        if (pendingClassicHomeReturn) {
+            pendingClassicHomeReturn = false
+            homeRequest++
+        }
     }
 
     override fun onResume() {
@@ -484,7 +477,10 @@ class MainActivity : ComponentActivity() {
                     mobileExternalAppLaunched && !homeWasPending
                 mobileExternalAppLaunched = false
                 phoneResumeUsesBackMotion = mobileBackReturn
-                if (mobileBackReturn || (mode == LauncherUiMode.DESKTOP && !homeWasPending)) {
+                val desktopBackReturn = mode == LauncherUiMode.DESKTOP &&
+                    desktopExternalAppLaunched && !homeWasPending
+                desktopExternalAppLaunched = false
+                if (mobileBackReturn || desktopBackReturn) {
                     entranceKind = StartEntranceKind.RETURN
                     entranceRequest++
                 } else if (homeWasPending) {
@@ -510,13 +506,18 @@ class MainActivity : ComponentActivity() {
                 return
             }
             // Android routinely redelivers HOME to the already-visible launcher.
-            // A settled phone Start must not reset the animation clock at all.
-            if (LauncherFeatureStore.launcherUiMode(this) != LauncherUiMode.DESKTOP &&
-                launcherResumed && entranceReady && !phoneAllAppsVisible && activeInAppTile == null &&
-                !flipState.isRunning
-            ) return
+            // All skins must ignore it on settled Start, even during incidental
+            // activity resumes. Never touch the animation or navigation clocks.
+            val mode = LauncherFeatureStore.launcherUiMode(this)
+            if (shouldIgnoreSettledHome(
+                    launcherResumed, entranceReady, activeInAppTile != null,
+                    flipState.isRunning, if (mode == LauncherUiMode.DESKTOP)
+                        desktopStartSettled else !phoneAllAppsVisible,
+                    startupEntrancePending,
+                )) return
             phoneResumeUsesBackMotion = false
             mobileExternalAppLaunched = false
+            desktopExternalAppLaunched = false
             phoneReturnSourceTileId = null
             if (flipState.isRunning) {
                 requestFlipReverse(FlipReverseReason.HOME)
@@ -529,9 +530,7 @@ class MainActivity : ComponentActivity() {
             if (LauncherFeatureStore.launcherUiMode(this) == LauncherUiMode.PHONE_8 &&
                 (returningFromOutside || !entranceReady)
             ) {
-                // Defer the HOME request alongside the 200ms activity-resume
-                // event. Otherwise homeRequest itself restarts motionClock
-                // before the window is shown (and causes the observed twitch).
+                // Coalesce HOME with the actual resume; only one return event.
                 pendingClassicHomeReturn = true
                 if (launcherResumed && !startupEntrancePending) {
                     scheduleClassicPhoneResume()
@@ -570,6 +569,7 @@ class MainActivity : ComponentActivity() {
         pendingStoryReturn = null
         classicExternalAppLaunched = false
         mobileExternalAppLaunched = false
+        desktopExternalAppLaunched = false
         launchHandoffPending = false
         phoneReturnSourceTileId = null
         activeInAppTile = null
@@ -729,13 +729,14 @@ class MainActivity : ComponentActivity() {
                     mobileExternalAppLaunched = true
                     phoneReturnSourceTileId = tile.id
                 }
-                else -> Unit
+                LauncherUiMode.DESKTOP -> desktopExternalAppLaunched = true
             }
             startActivityWithCustomAnim(preparedIntent)
         } catch (_: Exception) {
             pendingStoryReturn = null
             classicExternalAppLaunched = false
             mobileExternalAppLaunched = false
+            desktopExternalAppLaunched = false
             phoneReturnSourceTileId = null
             launchHandoffPending = false
             activeInAppTile = tile
@@ -765,6 +766,7 @@ fun Tile8LauncherApp(
     onOpenAppInfo: (packageName: String) -> Unit,
     onUninstallApp: (packageName: String) -> Unit,
     onPhonePageChanged: (Boolean) -> Unit = {},
+    onDesktopStartSettled: (Boolean) -> Unit = {},
     homeRequest: Int = 0,
     entranceRequest: Int = 0,
     entranceKind: StartEntranceKind = StartEntranceKind.RETURN,
@@ -1068,8 +1070,21 @@ fun Tile8LauncherApp(
         }
     }
 
+    // Publish navigation state without restarting any animation.
+    val latestDesktopSettledCallback by rememberUpdatedState(onDesktopStartSettled)
+    LaunchedEffect(launcherMode, currentScreen, showCharms, showPowerDialog,
+        showPinAppsDialog, selectedTileForCustomization, activeInAppTile, flipState.isRunning) {
+        latestDesktopSettledCallback(launcherMode == LauncherUiMode.DESKTOP &&
+            currentScreen == LauncherScreen.START && !showCharms && !showPowerDialog &&
+            !showPinAppsDialog && selectedTileForCustomization == null &&
+            activeInAppTile == null && !flipState.isRunning)
+    }
+    var handledHomeRequest by rememberSaveable { mutableIntStateOf(homeRequest) }
     LaunchedEffect(homeRequest) {
-        if (homeRequest > 0) returnToStart()
+        if (homeRequest != handledHomeRequest) {
+            handledHomeRequest = homeRequest
+            returnToStart()
+        }
     }
     LaunchedEffect(flipState.isRunning) {
         if (flipState.isRunning) showCharms = false
@@ -1267,7 +1282,7 @@ fun Tile8LauncherApp(
                 localStartEntranceRequest++
             }
         }
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black)) {
             // Keep the panorama mounted at its native size. Only the source page (Start
             // OR All Apps) retreats during a borrowed Desktop flip; transforming the
             // parent made W10M's sibling All Apps page take part in a Start launch.
@@ -1509,6 +1524,7 @@ fun Tile8LauncherApp(
     }
 
     Box(modifier = Modifier.fillMaxSize()
+        .background(androidx.compose.ui.graphics.Color.Black)
         .charmsEdgeGesture(enabled = charmsAvailable && !showCharms) { showCharms = true }
         .semantics {
             if (charmsAvailable && !showCharms) {
@@ -1521,7 +1537,7 @@ fun Tile8LauncherApp(
         // The generated purple ribbons are valid tile artwork too, not only JPEGs.
         val desktopTilePictureMode = LauncherFeatureStore.backgroundStyle(
             context, LauncherUiMode.DESKTOP) == PhoneBackgroundStyle.TILE_PICTURE
-        if (!desktopTilePictureMode) WindowsWallpaper(
+        if (!desktopTilePictureMode && entranceReady) WindowsWallpaper(
             wallpaperStyle = wallpaperStyle,
             enabled = wallpaperParallaxEnabled,
             scrollOffsetPx = {
