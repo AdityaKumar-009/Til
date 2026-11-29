@@ -27,7 +27,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -39,7 +38,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
@@ -199,10 +197,12 @@ fun FlipLaunchOverlay(
         val frontPoints = remember { FloatArray(8) }
         val backPoints = remember { FloatArray(8) }
         val logoPoints = remember { FloatArray(8) }
+        val logoRect = remember { FloatArray(8) }
         var sourceLogo by remember(state.sourceTile?.id, state.sourceBounds) { mutableStateOf<Rect?>(null) }
-        val sharedLogo = !modern && !allApps && destinationContent == null &&
-            tile.tileType !in listOf(TileType.CLOCK, TileType.CALENDAR, TileType.DESKTOP,
-                TileType.MONEY, TileType.WEATHER, TileType.BATTERY)
+        // Any source template that supplies a logo can share its artwork.
+        // Live-content templates without a logo slot retain the normal
+        // destination renderer as a fallback.
+        val sharedLogo = !modern && !allApps && destinationContent == null
         val capturedLogo = rememberGraphicsLayer()
         var logoRecorded by remember(tile.id, state.sourceBounds) { mutableStateOf(false) }
         val captureModifier = if (sharedLogo) Modifier
@@ -331,12 +331,20 @@ fun FlipLaunchOverlay(
                 }
                 if (destinationContent != null) {
                     destinationContent()
-                } else if ((!sharedLogo || !logoRecorded) && destinationIcon != null) {
-                    destinationIcon(Modifier.size(iconSize))
-                } else if (!sharedLogo || !logoRecorded) when {
-                    tile.iconGlyph.isNotEmpty() && tile.iconGlyph != "app" -> MetroIcon(tile.iconGlyph, color = Color.White, size = iconSize)
-                    state.appIcon != null -> Image(state.appIcon, tile.title, Modifier.size(iconSize))
-                    else -> MetroIcon("app", color = Color.White, size = iconSize)
+                } else {
+                    // Draw-phase ownership prevents one frame with both the
+                    // fallback icon and the captured source logo visible.
+                    Box(Modifier.size(iconSize).graphicsLayer {
+                        alpha = if (sharedLogo && logoRecorded) 0f else 1f
+                    }, contentAlignment = Alignment.Center) {
+                        if (destinationIcon != null) {
+                            destinationIcon(Modifier.fillMaxSize())
+                        } else when {
+                            tile.iconGlyph.isNotEmpty() && tile.iconGlyph != "app" -> MetroIcon(tile.iconGlyph, color = Color.White, size = iconSize)
+                            state.appIcon != null -> Image(state.appIcon, tile.title, Modifier.fillMaxSize())
+                            else -> MetroIcon("app", color = Color.White, size = iconSize)
+                        }
+                    }
                 }
             }
             if (sharedLogo) {
@@ -353,7 +361,8 @@ fun FlipLaunchOverlay(
                     if (quad.bounds.width <= .05f) return@drawWithContent
                     val layerW = capturedLogo.size.width.toFloat()
                     val layerH = capturedLogo.size.height.toFloat()
-                    val logoRect = floatArrayOf(0f, 0f, layerW, 0f, layerW, layerH, 0f, layerH)
+                    logoRect[2] = layerW; logoRect[4] = layerW
+                    logoRect[5] = layerH; logoRect[7] = layerH
                     quad.writeTo(logoPoints)
                     logoMatrix.reset()
                     if (logoMatrix.setPolyToPoly(logoRect, 0, logoPoints, 0, 4)) {
