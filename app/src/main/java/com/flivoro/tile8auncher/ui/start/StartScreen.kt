@@ -1995,6 +1995,8 @@ fun StartScreen(
                             bandItemWidthsPx = bandItemWidthsPx,
                             listState = listState,
                             progress = overviewProgress,
+                            tilePictureMode = tilePictureMode,
+                            tileWallpaperStyle = tileWallpaperStyle,
                             onBandClick = ::zoomToBand,
                             onOutsideClick = ::zoomBackToSemanticOrigin,
                             modifier = Modifier
@@ -2631,6 +2633,8 @@ private fun StartSpatialSemanticZoom(
     bandItemWidthsPx: List<Float>,
     listState: LazyListState,
     progress: Float,
+    tilePictureMode: Boolean,
+    tileWallpaperStyle: Int,
     onBandClick: (Int) -> Unit,
     onOutsideClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -2823,6 +2827,10 @@ private fun StartSpatialSemanticZoom(
                                 tile = tile,
                                 appIcon = appIcon,
                                 modifier = Modifier.fillMaxSize(),
+                                backgroundContent = if (tilePictureMode) {
+                                    { PhoneTilePicture(Modifier.fillMaxSize(), tileWallpaperStyle,
+                                        0f, 0f, 1f, 1f, redrawSignal = { progress; Unit }) }
+                                } else null,
                             )
                         }
                     }

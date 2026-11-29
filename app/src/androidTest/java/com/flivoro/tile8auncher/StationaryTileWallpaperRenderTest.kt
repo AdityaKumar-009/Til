@@ -1,0 +1,167 @@
+package com.flivoro.tile8auncher
+
+import android.graphics.Bitmap
+import android.graphics.Matrix
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.unit.dp
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.flivoro.tile8auncher.ui.components.LauncherImageCache
+import com.flivoro.tile8auncher.ui.components.PhoneTilePicture
+import com.flivoro.tile8auncher.ui.components.StartPersonalization
+import com.flivoro.tile8auncher.ui.components.stationaryWallpaperShaderMatrix
+import com.flivoro.tile8auncher.ui.phone.phonePhotoPlane
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/** Verify the actual screen pixels, not just a tile's local crop coordinates. */
+@RunWith(AndroidJUnit4::class)
+class StationaryTileWallpaperRenderTest {
+    @get:Rule val compose = createComposeRule()
+
+    @Test fun transformedTileMasksRevealUnchangedScreenPixels() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        StartPersonalization.ensureLoaded(context)
+        val previousUri = StartPersonalization.customWallpaperUri
+        val fixture = File.createTempFile("stationary-wallpaper-", ".png", context.cacheDir)
+        val bitmap = Bitmap.createBitmap(128, 256, Bitmap.Config.ARGB_8888)
+        for (y in 0 until bitmap.height) for (x in 0 until bitmap.width) {
+            bitmap.setPixel(x, y, android.graphics.Color.rgb(
+                55 + (x * 5 + y * 2) % 180,
+                45 + (x * 3 + y * 4) % 190,
+                65 + (x * 2 + y * 5) % 160,
+            ))
+        }
+        fixture.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap.recycle()
+        val uri = Uri.fromFile(fixture).toString()
+        val phase = mutableIntStateOf(0)
+        try {
+            assertNotNull(LauncherImageCache.getOrDecode(context, uri))
+            StartPersonalization.setCustomWallpaperUri(context, uri)
+            fun manualMatrix(width: Float, height: Float): Matrix =
+                if (phase.intValue == 2 || phase.intValue == 3)
+                    phonePhotoPlane(width, height, scale = 1.22f, rotationY = 12f,
+                        rotationZ = -8f, translationX = -width * .08f,
+                        translationY = height * .06f)
+                else Matrix()
+
+            compose.setContent {
+                Box(Modifier.fillMaxSize().background(Color.Black)) {
+                    Box(Modifier.offset(40.dp, 65.dp).size(160.dp)
+                        .testTag("stationary-photo-mask")
+                        .graphicsLayer {
+                            if (phase.intValue == 1 || phase.intValue == 3) {
+                                scaleX = 1.20f
+                                scaleY = 1.12f
+                                translationX = size.width * .16f
+                                translationY = -size.height * .08f
+                                rotationZ = 13f
+                            } else {
+                                scaleX = 1f
+                                scaleY = 1f
+                                translationX = 0f
+                                translationY = 0f
+                                rotationZ = 0f
+                            }
+                        }
+                        .drawWithContent {
+                            val canvas = drawContext.canvas.nativeCanvas
+                            val save = canvas.save()
+                            canvas.concat(manualMatrix(size.width, size.height))
+                            drawContent()
+                            canvas.restoreToCount(save)
+                        }) {
+                        PhoneTilePicture(
+                            Modifier.fillMaxSize(), 0, 0f, 0f, 1f, 1f,
+                            inverseTileProjection = { w, h ->
+                                Matrix().takeIf { manualMatrix(w, h).invert(it) }
+                            },
+                            redrawSignal = { phase.intValue; Unit },
+                        )
+                    }
+                }
+            }
+            compose.waitForIdle()
+            val bounds = compose.onNodeWithTag("stationary-photo-mask").fetchSemanticsNode().boundsInRoot
+            val baseline = compose.onRoot().captureToImage().asAndroidBitmap()
+            val samples = (-2..2).flatMap { y ->
+                (-2..2).map { x ->
+                    (bounds.center.x + x * bounds.width * .065f).roundToInt() to
+                        (bounds.center.y + y * bounds.height * .065f).roundToInt()
+                }
+            }
+            assertTrue("The wallpaper must actually be visible in the initial mask",
+                samples.all { (x, y) -> baseline.getPixel(x, y) != android.graphics.Color.BLACK })
+            for (frame in 1..3) {
+                compose.runOnIdle { phase.intValue = frame }
+                compose.waitForIdle()
+                val after = compose.onRoot().captureToImage().asAndroidBitmap()
+                val errors = samples.map { (x, y) ->
+                    val expected = baseline.getPixel(x, y)
+                    val actual = after.getPixel(x, y)
+                    maxOf(
+                        abs(android.graphics.Color.red(expected) - android.graphics.Color.red(actual)),
+                        abs(android.graphics.Color.green(expected) - android.graphics.Color.green(actual)),
+                        abs(android.graphics.Color.blue(expected) - android.graphics.Color.blue(actual)),
+                    )
+                }.sorted()
+                // Small GPU filtering differences are allowed; a texture that
+                // moves with the tile produces a large error across the mask.
+                assertTrue("Wallpaper shifted in transformed frame $frame: $errors",
+                    errors[errors.size / 2] <= 12)
+            }
+        } finally {
+            compose.runOnIdle { StartPersonalization.setCustomWallpaperUri(context, previousUri) }
+            fixture.delete()
+        }
+    }
+
+    @Test fun shaderCancelsNonUniformScaleAndPerspectiveInLaunchPanels() {
+        val bitmapToWindow = Matrix().apply { setScale(2f, 2f); postTranslate(12f, 24f) }
+        val from = floatArrayOf(0f, 0f, 200f, 0f, 200f, 140f, 0f, 140f)
+        val transforms = listOf(
+            Matrix().apply { setScale(1.6f, .72f); postTranslate(48f, 39f) },
+            Matrix().apply { setRotate(28f, 100f, 70f); postTranslate(20f, 15f) },
+            Matrix().apply {
+                check(setPolyToPoly(from, 0,
+                    floatArrayOf(36f, 42f, 152f, 8f, 235f, 154f, 18f, 173f), 0, 4))
+            },
+        )
+        for (tileToWindow in transforms) {
+            val shader = Matrix()
+            assertTrue(stationaryWallpaperShaderMatrix(shader, tileToWindow,
+                160, 240, 320f, 480f, 12f, 24f))
+            val composed = Matrix().apply { setConcat(tileToWindow, shader) }
+            val expected = floatArrayOf(0f, 0f, 30f, 50f, 80f, 90f, 150f, 230f)
+            val actual = expected.copyOf()
+            bitmapToWindow.mapPoints(expected)
+            composed.mapPoints(actual)
+            for (i in expected.indices) assertEquals(expected[i], actual[i], .03f)
+        }
+    }
+}
