@@ -63,7 +63,7 @@ import kotlin.math.roundToInt
 
 /** Optional capture modifier for the actual source icon in a borrowed phone face.
  * Its own scale/tint/glyph are retained; Story and native phone paths do not use it. */
-internal val LocalDesktopFlipLogoCapture = staticCompositionLocalOf { Modifier }
+internal val LocalDesktopFlipLogoCapture = staticCompositionLocalOf<Modifier> { Modifier }
 
 private fun sourceLogoBounds(coordinates: LayoutCoordinates, origin: Offset): Rect {
     val w = coordinates.size.width.toFloat()
