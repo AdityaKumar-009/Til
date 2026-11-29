@@ -633,15 +633,17 @@ fun PhoneLauncherSurface(
         viewportHeightCssPx = viewportHeightCssPx,
     )
     val settleWithoutEntrance = settleHomeImmediately && !isLaunching
-    val motionClock = remember(mode, entranceRequest, motionHomeRequest, isLaunching, motionUsesBack,
-        settleWithoutEntrance) {
+    // HOME's navigation counter identifies the instant settle. Clearing its
+    // marker on the next tile tap must not independently restart a phone entry
+    // underneath a borrowed Desktop or Story launch.
+    val motionClock = remember(mode, entranceRequest, motionHomeRequest, isLaunching, motionUsesBack) {
         Animatable(if (settleWithoutEntrance) 2000f else 0f)
     }
     // This is a lifecycle phase, not a condition tied to the currently
     // selected panorama page. A completed Home return must NOT replay its
     // second-page 3D projection when the user swipes Apps -> Start later.
     var classicForwardEntranceActive by remember(
-        mode, entranceRequest, motionHomeRequest, isLaunching, motionUsesBack, settleWithoutEntrance,
+        mode, entranceRequest, motionHomeRequest, isLaunching, motionUsesBack,
     ) {
         mutableStateOf(!settleWithoutEntrance && isClassicPhone && !isLaunching && !motionUsesBack)
     }
@@ -688,7 +690,7 @@ fun PhoneLauncherSurface(
     val returnTileId = returningTileId.takeIf { motionUsesBack && !isLaunching }
     val latestExitFinished by rememberUpdatedState(onExitFinished)
     val latestDuration by rememberUpdatedState(duration)
-    LaunchedEffect(mode, entranceRequest, motionHomeRequest, isLaunching, motionUsesBack, settleWithoutEntrance) {
+    LaunchedEffect(mode, entranceRequest, motionHomeRequest, isLaunching, motionUsesBack) {
         if (settleWithoutEntrance) {
             motionClock.snapTo(2000f)
             classicForwardEntranceActive = false

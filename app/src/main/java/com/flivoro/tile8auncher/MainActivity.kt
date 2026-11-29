@@ -256,9 +256,10 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
+                val launchSnapshot = flipState
                 Tile8LauncherApp(
                     appsRepository = appsRepository,
-                    flipState = flipState,
+                    flipState = launchSnapshot,
                     activeInAppTile = activeInAppTile,
                     homeRequest = homeRequest,
                     immediateHomeRequest = immediateHomeRequest,
@@ -268,7 +269,10 @@ class MainActivity : ComponentActivity() {
                     screenOffRequest = screenOffRequest,
                     returningPhoneTileId = phoneReturnSourceTileId,
                     entranceReady = entranceReady,
-                    onOpenInAppTile = { activeInAppTile = it },
+                    onOpenInAppTile = {
+                        immediateHomeRequest = -1
+                        activeInAppTile = it
+                    },
                     onCloseInAppTile = {
                         activeInAppTile = null
                         flipState = FlipAnimationState(isRunning = false)
@@ -365,10 +369,14 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onRequestFlipReverse = { reason -> requestFlipReverse(reason) },
-                    onLaunchTile = { tile -> handleTileLaunch(tile) },
+                    onLaunchTile = { tile -> handleTileLaunch(tile, launchSnapshot) },
                     onDismissFlip = {
-                        flipState = FlipAnimationState(isRunning = false)
-                        pendingLaunchIntent = null
+                        // The old scene may finish in the same frame as HOME
+                        // or a new launch. Never dismiss the replacement scene.
+                        if (flipState === launchSnapshot) {
+                            flipState = FlipAnimationState(isRunning = false)
+                            pendingLaunchIntent = null
+                        }
                     },
                     onOpenAppInfo = { packageName -> openAppInfo(packageName) },
                     onUninstallApp = { packageName -> uninstallApp(packageName) },
@@ -636,6 +644,10 @@ class MainActivity : ComponentActivity() {
         phoneResumeUsesBackMotion = false
         activeInAppTile = null
         flipState = FlipAnimationState(isRunning = false)
+        // Publish the destination immediately; repeated HOME before Compose
+        // receives the request must not start another entrance.
+        phoneAllAppsVisible = false
+        desktopStartSettled = true
         homeRequest++
         immediateHomeRequest = homeRequest
     }
@@ -742,10 +754,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun handleTileLaunch(tile: TileModel) {
+    private fun handleTileLaunch(tile: TileModel, expectedLaunch: FlipAnimationState) {
         // A render completion can already be queued when HOME clears the
         // animation. Validate the current launch, not the old Compose closure.
-        if (!canDispatchForwardLaunch(flipState.isRunning,
+        if (flipState !== expectedLaunch || !canDispatchForwardLaunch(flipState.isRunning,
                 flipState.direction == FlipAnimationDirection.FORWARD,
                 flipState.sourceTile?.id == tile.id, launchHandoffPending) ||
             activeInAppTile != null) return
