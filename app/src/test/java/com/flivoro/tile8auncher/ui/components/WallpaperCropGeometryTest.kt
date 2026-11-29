@@ -23,6 +23,24 @@ class WallpaperCropGeometryTest {
         assertEquals(selection.left + 10f, movedSelection.left, .001f)
     }
 
+    @Test fun selectionMatchesExportAcrossPortraitAndLandscapeRatios() {
+        for (aspect in listOf(.1f, .45f, .5f, .75f, 1f, 1.5f, 2.2f, 10f)) {
+            for ((sw, sh) in listOf(400f to 200f, 200f to 400f, 300f to 300f)) {
+                for (zoom in listOf(1f, 2f, 6f)) {
+                    for (pan in listOf(-1f, 0f, 1f)) {
+                        val spec = WallpaperCropSpec(zoom, pan, -pan)
+                        val s = wallpaperCropSelection(sw, sh, 300f, 400f, aspect, spec)
+                        val e = wallpaperCropFrame(sw, sh, aspect * 2000f, 2000f, spec)
+                        assertEquals(-e.left / e.width, (s.left - s.imageLeft) / s.imageWidth, .001f)
+                        assertEquals(-e.top / e.height, (s.top - s.imageTop) / s.imageHeight, .001f)
+                        assertEquals(aspect * 2000f / e.width, s.width / s.imageWidth, .001f)
+                        assertEquals(2000f / e.height, s.height / s.imageHeight, .001f)
+                    }
+                }
+            }
+        }
+    }
+
     @Test fun draggingToEachEdgeUsesTheRequestedImageRegion() {
         val left = wallpaperCropFrame(4000f, 2000f, 100f, 200f,
             WallpaperCropSpec(panX = 1f))

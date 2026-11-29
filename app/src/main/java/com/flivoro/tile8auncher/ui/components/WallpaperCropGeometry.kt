@@ -77,10 +77,16 @@ internal fun wallpaperCropSelection(
     val ih = sh * imageScale
     val ix = (w - iw) / 2f
     val iy = (h - ih) / 2f
-    val frame = wallpaperCropFrame(sw, sh, ratio, 1f, spec)
+    // Use a real positive reference viewport: wallpaperCropFrame clamps
+    // each dimension to at least one pixel. A ratio x 1 viewport silently
+    // becomes square for portrait ratios below 1.
+    val referenceHeight = 1000f
+    val referenceWidth = ratio * referenceHeight
+    val frame = wallpaperCropFrame(sw, sh, referenceWidth, referenceHeight, spec)
     val factor = iw / frame.width
     return WallpaperCropSelection(ix, iy, iw, ih,
-        ix - frame.left * factor, iy - frame.top * factor, ratio * factor, factor)
+        ix - frame.left * factor, iy - frame.top * factor,
+        referenceWidth * factor, referenceHeight * factor)
 }
 
 internal fun moveWallpaperCropSelection(
