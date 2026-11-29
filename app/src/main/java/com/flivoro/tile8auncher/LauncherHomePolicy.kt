@@ -9,11 +9,18 @@ internal fun shouldIgnoreSettledHome(
     !internalAppOpen && !launchRunning && startVisible && !startupPending
 
 
-/** HOME abandons any old launch scene, including a completed external handoff
- * and a saved Story return. It is never an instruction to run Back motion. */
-internal fun homeInterruptsLaunch(
+internal enum class HomeLaunchAction { REVERSE_UNFINISHED, DEFAULT_START, NORMAL_NAVIGATION }
+
+/** Handoff completion takes precedence over an overlay still being visible. */
+internal fun homeLaunchAction(
     launchRunning: Boolean, handoffPending: Boolean, storyReturnPending: Boolean,
-): Boolean = launchRunning || handoffPending || storyReturnPending
+    externalAppLaunched: Boolean = false, internalAppOpen: Boolean = false,
+): HomeLaunchAction = when {
+    handoffPending || storyReturnPending || externalAppLaunched || internalAppOpen ->
+        HomeLaunchAction.DEFAULT_START
+    launchRunning -> HomeLaunchAction.REVERSE_UNFINISHED
+    else -> HomeLaunchAction.NORMAL_NAVIGATION
+}
 
 /** Ignore a completion from a canceled, reversed, or already-dispatched launch. */
 internal fun canDispatchForwardLaunch(

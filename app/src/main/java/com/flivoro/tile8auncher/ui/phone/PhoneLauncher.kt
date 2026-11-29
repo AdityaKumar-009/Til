@@ -402,7 +402,6 @@ fun PhoneLauncherSurface(
     preparedRecentApps: List<AppInfo>? = null,
     onSharedPinsChanged: ((List<String>) -> Unit)? = null,
     onWallpaperScrollOffsetChanged: (Float) -> Unit = {},
-    settleHomeImmediately: Boolean = false,
 ) {
     var classicHomeTap by remember(mode) { mutableStateOf(0) }
     var classicHomeEntrance by remember(mode) { mutableStateOf(-1) }
@@ -497,7 +496,7 @@ fun PhoneLauncherSurface(
     var suppressReturnPaneTransition by remember(mode, entranceRequest, motionHomeRequest, screenOffRequest) {
         // A request counter > 0 means an event occurred in the past, NOT that Home is
         // currently returning. When the saved page is All Apps, never park the pane at Start.
-        mutableStateOf(!settleHomeImmediately && mode == LauncherUiMode.PHONE_8 && !showApps && !motionUsesBack &&
+        mutableStateOf(mode == LauncherUiMode.PHONE_8 && !showApps && !motionUsesBack &&
             (entranceRequest > 0 || motionHomeRequest > 0 || screenOffRequest > 0))
     }
     var alphabetOpen by remember(mode) { mutableStateOf(false) }
@@ -632,12 +631,8 @@ fun PhoneLauncherSurface(
         mode, exiting = isLaunching,
         viewportHeightCssPx = viewportHeightCssPx,
     )
-    val settleWithoutEntrance = settleHomeImmediately && !isLaunching
-    // HOME's navigation counter identifies the instant settle. Clearing its
-    // marker on the next tile tap must not independently restart a phone entry
-    // underneath a borrowed Desktop or Story launch.
     val motionClock = remember(mode, entranceRequest, motionHomeRequest, isLaunching, motionUsesBack) {
-        Animatable(if (settleWithoutEntrance) 2000f else 0f)
+        Animatable(0f)
     }
     // This is a lifecycle phase, not a condition tied to the currently
     // selected panorama page. A completed Home return must NOT replay its
@@ -645,7 +640,7 @@ fun PhoneLauncherSurface(
     var classicForwardEntranceActive by remember(
         mode, entranceRequest, motionHomeRequest, isLaunching, motionUsesBack,
     ) {
-        mutableStateOf(!settleWithoutEntrance && isClassicPhone && !isLaunching && !motionUsesBack)
+        mutableStateOf(isClassicPhone && !isLaunching && !motionUsesBack)
     }
     // Every layer shares one display-synchronized timeline. Relative tile
     // cascade delay is calibrated inside the classic choreography.
@@ -691,11 +686,6 @@ fun PhoneLauncherSurface(
     val latestExitFinished by rememberUpdatedState(onExitFinished)
     val latestDuration by rememberUpdatedState(duration)
     LaunchedEffect(mode, entranceRequest, motionHomeRequest, isLaunching, motionUsesBack) {
-        if (settleWithoutEntrance) {
-            motionClock.snapTo(2000f)
-            classicForwardEntranceActive = false
-            return@LaunchedEffect
-        }
         snapshotFlow { paneBounds.width > 0f && surfaceBounds.height > 0f }.first { it }
         val nativeDuration = latestDuration
         // Preserve the authentic choreography's native millisecond samples.
@@ -913,7 +903,7 @@ fun PhoneLauncherSurface(
             // DiscoLauncher snaps its panorama to Start, while the Start tiles
             // and the second All Apps page run their independent 3D entries.
             Snapshot.withMutableSnapshot {
-                suppressReturnPaneTransition = !settleHomeImmediately && mode == LauncherUiMode.PHONE_8
+                suppressReturnPaneTransition = mode == LauncherUiMode.PHONE_8
                 showApps = false
                 alphabetOpen = false
                 editing = null

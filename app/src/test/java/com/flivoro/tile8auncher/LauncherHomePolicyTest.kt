@@ -5,11 +5,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LauncherHomePolicyTest {
-    @Test fun homeAbandonsEveryPhaseOfAppLaunch() {
-        assertTrue(homeInterruptsLaunch(true, false, false))
-        assertTrue(homeInterruptsLaunch(false, true, false))
-        assertTrue(homeInterruptsLaunch(false, false, true))
-        assertFalse(homeInterruptsLaunch(false, false, false))
+    @Test fun homeDistinguishesUnfinishedLaunchFromCompletedHandoff() {
+        org.junit.Assert.assertEquals(HomeLaunchAction.REVERSE_UNFINISHED, homeLaunchAction(true, false, false))
+        org.junit.Assert.assertEquals(HomeLaunchAction.DEFAULT_START, homeLaunchAction(true, true, false))
+        org.junit.Assert.assertEquals(HomeLaunchAction.DEFAULT_START, homeLaunchAction(false, true, false))
+        org.junit.Assert.assertEquals(HomeLaunchAction.DEFAULT_START, homeLaunchAction(false, false, true))
+        org.junit.Assert.assertEquals(HomeLaunchAction.DEFAULT_START, homeLaunchAction(true, false, true))
+        org.junit.Assert.assertEquals(HomeLaunchAction.DEFAULT_START,
+            homeLaunchAction(false, false, false, externalAppLaunched = true))
+        org.junit.Assert.assertEquals(HomeLaunchAction.DEFAULT_START,
+            homeLaunchAction(true, false, false, internalAppOpen = true))
+        org.junit.Assert.assertEquals(HomeLaunchAction.NORMAL_NAVIGATION, homeLaunchAction(false, false, false))
     }
 
     @Test fun staleOrReversedAnimationCannotDispatchAnApp() {
