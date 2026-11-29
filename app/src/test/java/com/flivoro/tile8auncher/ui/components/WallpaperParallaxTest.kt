@@ -1,11 +1,24 @@
 package com.flivoro.tile8auncher.ui.components
 
 import kotlin.math.abs
+import androidx.compose.ui.geometry.Offset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WallpaperParallaxTest {
+    @Test fun phoneParallaxMovesOnlyVerticallyAndHonorsTheToggle() {
+        assertEquals(Offset(0f, -80f), WallpaperParallax.tilePlaneOffset(true, 1000f, true))
+        assertEquals(Offset.Zero, WallpaperParallax.tilePlaneOffset(false, 1000f, true))
+        assertEquals(Offset.Zero, WallpaperParallax.tilePlaneOffset(true, Float.NaN, true))
+    }
+
+    @Test fun desktopParallaxMovesOnlyHorizontallyAndHonorsTheToggle() {
+        // Negative legacy offsets bypass the process-global interaction track.
+        assertEquals(Offset(80f, 0f), WallpaperParallax.tilePlaneOffset(true, -1000f, false))
+        assertEquals(Offset.Zero, WallpaperParallax.tilePlaneOffset(false, 1000f, false))
+    }
+
     @Test
     fun translationIsLinearForTheWholeScrollRange() {
         val first = WallpaperParallax.translationX(

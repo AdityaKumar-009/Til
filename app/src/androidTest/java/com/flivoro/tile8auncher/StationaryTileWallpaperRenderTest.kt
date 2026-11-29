@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -24,6 +25,9 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.flivoro.tile8auncher.ui.components.LauncherImageCache
+import com.flivoro.tile8auncher.features.LauncherFeatureStore
+import com.flivoro.tile8auncher.features.LauncherUiMode
+import com.flivoro.tile8auncher.features.PhoneBackgroundStyle
 import com.flivoro.tile8auncher.ui.components.PhoneTilePicture
 import com.flivoro.tile8auncher.ui.components.StartPersonalization
 import com.flivoro.tile8auncher.ui.components.stationaryWallpaperShaderMatrix
@@ -139,6 +143,75 @@ class StationaryTileWallpaperRenderTest {
             compose.runOnIdle { StartPersonalization.setCustomWallpaperUri(context, previousUri) }
             fixture.delete()
         }
+    }
+
+    @Test fun importedPictureReplacesOldBitmapAndLeavesAccentOnlyMode() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        StartPersonalization.ensureLoaded(context)
+        val previousUri = StartPersonalization.customWallpaperUri
+        val mode = LauncherUiMode.PHONE_8
+        val previousStyle = LauncherFeatureStore.backgroundStyle(context, mode)
+        val fixtures = listOf(android.graphics.Color.RED, android.graphics.Color.BLUE).map { color ->
+            File.createTempFile("wallpaper-import-", ".png", context.cacheDir).also { file ->
+                val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+                bitmap.eraseColor(color)
+                file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                bitmap.recycle()
+            }
+        }
+        try {
+            compose.setContent {
+                Box(Modifier.fillMaxSize().background(Color.Black)) {
+                    PhoneTilePicture(Modifier.fillMaxSize(), 0, 0f, 0f, 1f, 1f)
+                }
+            }
+            compose.runOnIdle {
+                LauncherFeatureStore.setBackgroundStyle(context, mode, PhoneBackgroundStyle.NO_WALLPAPER)
+                StartPersonalization.importCustomWallpaper(context, Uri.fromFile(fixtures[0]), mode)
+            }
+            compose.waitUntil(15_000) {
+                StartPersonalization.customWallpaperUri != previousUri &&
+                    LauncherFeatureStore.backgroundStyle(context, mode) == PhoneBackgroundStyle.TILE_PICTURE
+            }
+            val firstUri = StartPersonalization.customWallpaperUri
+            fun centerPixel(): Int {
+                val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
+                return bitmap.getPixel(bitmap.width / 2, bitmap.height / 2)
+            }
+            compose.waitForIdle()
+            val red = centerPixel()
+            assertTrue("First imported image must be red", android.graphics.Color.red(red) > 100 &&
+                android.graphics.Color.blue(red) < 30)
+            compose.runOnIdle {
+                StartPersonalization.importCustomWallpaper(context, Uri.fromFile(fixtures[1]), mode)
+            }
+            compose.waitUntil(15_000) {
+                StartPersonalization.customWallpaperUri != firstUri
+            }
+            compose.waitForIdle()
+            val blue = centerPixel()
+            assertTrue("Second imported image must replace the red image",
+                android.graphics.Color.blue(blue) > 60 && android.graphics.Color.red(blue) < 30)
+        } finally {
+            compose.runOnIdle {
+                StartPersonalization.setCustomWallpaperUri(context, previousUri)
+                LauncherFeatureStore.setBackgroundStyle(context, mode, previousStyle)
+            }
+            fixtures.forEach { it.delete() }
+        }
+    }
+
+    @Test fun scrollOffsetMovesWallpaperWithoutChangingTileProjection() {
+        val tileToWindow = Matrix().apply { setScale(1.3f, .8f); postTranslate(60f, 35f) }
+        val shader = Matrix()
+        val offset = Offset(-64f, -32f)
+        assertTrue(stationaryWallpaperShaderMatrix(shader, tileToWindow,
+            160, 240, 320f, 480f, parallaxOffset = offset))
+        val composed = Matrix().apply { setConcat(tileToWindow, shader) }
+        val point = floatArrayOf(80f, 120f)
+        composed.mapPoints(point)
+        assertEquals(160f + offset.x, point[0], .03f)
+        assertEquals(240f + offset.y, point[1], .03f)
     }
 
     @Test fun shaderCancelsNonUniformScaleAndPerspectiveInLaunchPanels() {
