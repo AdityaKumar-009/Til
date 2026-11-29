@@ -27,6 +27,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.background
@@ -147,6 +148,7 @@ class MainActivity : ComponentActivity() {
     private var pendingStoryReturn: FlipAnimationState? = null
     private var activeInAppTile by mutableStateOf<TileModel?>(null)
     private var homeRequest by mutableIntStateOf(0)
+    private var immediateHomeRequest by mutableIntStateOf(-1)
     private var entranceRequest by mutableIntStateOf(0)
     private var entranceKind by mutableStateOf(StartEntranceKind.STARTUP)
     private var phoneResumeUsesBackMotion by mutableStateOf(false)
@@ -259,6 +261,7 @@ class MainActivity : ComponentActivity() {
                     flipState = flipState,
                     activeInAppTile = activeInAppTile,
                     homeRequest = homeRequest,
+                    immediateHomeRequest = immediateHomeRequest,
                     entranceRequest = entranceRequest,
                     entranceKind = entranceKind,
                     resumeUsesBackMotion = phoneResumeUsesBackMotion,
@@ -271,7 +274,8 @@ class MainActivity : ComponentActivity() {
                         flipState = FlipAnimationState(isRunning = false)
                     },
                     onTriggerFlip = { tile, bounds, origin ->
-                        if (entranceReady && !flipState.isRunning) {
+                        if (entranceReady && !flipState.isRunning && !launchHandoffPending) {
+                            immediateHomeRequest = -1
                             // The launcher-native Settings screen must not resolve
                             // to Android Settings' stock semantic intent.
                             pendingLaunchIntent = if (tile.tileType == TileType.SETTINGS) null
@@ -449,6 +453,9 @@ class MainActivity : ComponentActivity() {
         } else if (startupEntrancePending) {
             phoneResumeUsesBackMotion = false
             finishStartupEntranceGate()
+        } else if (homeWasPending && homeInterruptsLaunch(
+                flipState.isRunning, launchHandoffPending, pendingStoryReturn != null)) {
+            settleHomeWithoutReverse()
         } else if (pendingStoryReturn != null ||
             (flipState.isRunning && (
                 flipState.masterLaunchAnimation.isStory
@@ -456,7 +463,7 @@ class MainActivity : ComponentActivity() {
             entranceReady = true
             pendingStoryReturn?.let {
                 flipState = it.copy(direction = FlipAnimationDirection.REVERSE,
-                    reverseReason = if (homeWasPending) FlipReverseReason.HOME else FlipReverseReason.BACK)
+                    reverseReason = FlipReverseReason.BACK)
             }
             pendingStoryReturn = null
             classicExternalAppLaunched = false
@@ -506,8 +513,12 @@ class MainActivity : ComponentActivity() {
         suppressLauncherTransitions()
         if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)) {
             entranceRecovery.recheck()
-            if (pendingStoryReturn != null && !launcherResumed) {
-                homeIntentPending = true
+            // HOME is not Back. If it arrives during a tile launch, while
+            // Android is taking ownership of the app, or during a Story return,
+            // discard the old launch scene rather than replaying it backwards.
+            if (homeInterruptsLaunch(flipState.isRunning, launchHandoffPending,
+                    pendingStoryReturn != null)) {
+                settleHomeWithoutReverse()
                 return
             }
             // Android routinely redelivers HOME to the already-visible launcher.
@@ -525,11 +536,7 @@ class MainActivity : ComponentActivity() {
             mobileExternalAppLaunched = false
             desktopExternalAppLaunched = false
             phoneReturnSourceTileId = null
-            if (flipState.isRunning) {
-                requestFlipReverse(FlipReverseReason.HOME)
-                return
-            }
-
+            immediateHomeRequest = -1
             pendingLaunchIntent = null
             val returningFromOutside = !launcherResumed
             homeIntentPending = returningFromOutside
@@ -570,6 +577,7 @@ class MainActivity : ComponentActivity() {
 
     private fun beginStartupEntranceGate() {
         classicPhoneResumeGeneration++
+        immediateHomeRequest = -1
         // A lock also interrupts any app handoff/return. Do this for lifecycle
         // detection too, since SCREEN_OFF itself may have been missed.
         pendingStoryReturn = null
@@ -612,7 +620,32 @@ class MainActivity : ComponentActivity() {
     private fun deviceRequiresEntranceGate(): Boolean =
         isDeviceKeyguardLocked() || !isDeviceInteractive()
 
+    /** HOME abandons the outgoing scene; it never requests an inverse app
+     * animation. This also releases the native phone exit-pose latch through
+     * a single navigation request. Stale completion callbacks cannot launch. */
+    private fun settleHomeWithoutReverse() {
+        pendingStoryReturn = null
+        pendingLaunchIntent = null
+        launchHandoffPending = false
+        homeIntentPending = false
+        pendingClassicHomeReturn = false
+        classicExternalAppLaunched = false
+        mobileExternalAppLaunched = false
+        desktopExternalAppLaunched = false
+        phoneReturnSourceTileId = null
+        phoneResumeUsesBackMotion = false
+        activeInAppTile = null
+        flipState = FlipAnimationState(isRunning = false)
+        homeRequest++
+        immediateHomeRequest = homeRequest
+    }
+
     private fun requestFlipReverse(reason: FlipReverseReason) {
+        if (reason == FlipReverseReason.HOME) {
+            if (homeInterruptsLaunch(flipState.isRunning, launchHandoffPending,
+                    pendingStoryReturn != null)) settleHomeWithoutReverse()
+            return
+        }
         if (!flipState.isRunning) return
         pendingStoryReturn = null
         pendingLaunchIntent = null
@@ -623,9 +656,6 @@ class MainActivity : ComponentActivity() {
                     direction = FlipAnimationDirection.REVERSE,
                     reverseReason = reason,
                 )
-            }
-            reason == FlipReverseReason.HOME && flipState.reverseReason != FlipReverseReason.HOME -> {
-                flipState = flipState.copy(reverseReason = FlipReverseReason.HOME)
             }
         }
     }
@@ -713,6 +743,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleTileLaunch(tile: TileModel) {
+        // A render completion can already be queued when HOME clears the
+        // animation. Validate the current launch, not the old Compose closure.
+        if (!canDispatchForwardLaunch(flipState.isRunning,
+                flipState.direction == FlipAnimationDirection.FORWARD,
+                flipState.sourceTile?.id == tile.id, launchHandoffPending) ||
+            activeInAppTile != null) return
         val preparedIntent = pendingLaunchIntent
         pendingLaunchIntent = null
         if (preparedIntent == null) {
@@ -774,6 +810,7 @@ fun Tile8LauncherApp(
     onPhonePageChanged: (Boolean) -> Unit = {},
     onDesktopStartSettled: (Boolean) -> Unit = {},
     homeRequest: Int = 0,
+    immediateHomeRequest: Int = -1,
     entranceRequest: Int = 0,
     entranceKind: StartEntranceKind = StartEntranceKind.RETURN,
     resumeUsesBackMotion: Boolean = false,
@@ -781,6 +818,7 @@ fun Tile8LauncherApp(
     returningPhoneTileId: String? = null,
     entranceReady: Boolean = true,
 ) {
+    val settleHomeImmediately = immediateHomeRequest >= 0 && immediateHomeRequest == homeRequest
     var currentScreen by rememberSaveable { mutableStateOf(LauncherScreen.START) }
     val drawerProgress = remember { mutableFloatStateOf(0f) }
     val appsFullyVisible by remember { derivedStateOf { drawerProgress.floatValue >= 0.999f } }
@@ -1038,7 +1076,7 @@ fun Tile8LauncherApp(
         }
     }
 
-    fun returnToStart() {
+    fun returnToStart(animate: Boolean = true) {
         val wasAwayFromStart = currentScreen != LauncherScreen.START || activeInAppTile != null
         localPhoneResumeUsesBackMotion = false
         showCharms = false
@@ -1050,7 +1088,7 @@ fun Tile8LauncherApp(
             currentScreen = LauncherScreen.START
             drawerResetRequest++
         }
-        if (wasAwayFromStart && entranceReady) {
+        if (animate && wasAwayFromStart && entranceReady) {
             startEntranceKind = StartEntranceKind.RETURN
             localStartEntranceRequest++
         }
@@ -1089,7 +1127,7 @@ fun Tile8LauncherApp(
     LaunchedEffect(homeRequest) {
         if (homeRequest != handledHomeRequest) {
             handledHomeRequest = homeRequest
-            returnToStart()
+            returnToStart(animate = !settleHomeImmediately)
         }
     }
     LaunchedEffect(flipState.isRunning) {
@@ -1194,7 +1232,8 @@ fun Tile8LauncherApp(
 
     val activeContentRetreat by animateFloatAsState(
         targetValue = if (activeInAppTile != null) 1f else 0f,
-        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+        animationSpec = if (settleHomeImmediately) snap()
+            else tween(durationMillis = 140, easing = FastOutSlowInEasing),
         label = "ActiveContentRetreat",
     )
 
@@ -1308,6 +1347,7 @@ fun Tile8LauncherApp(
                         appsRepository = appsRepository,
                         preparedRecentApps = null,
                         homeRequest = homeRequest,
+                        settleHomeImmediately = settleHomeImmediately,
                         entranceRequest = startEntranceRequest,
                         launchingTileId = if (phoneLaunchActive)
                             flipState.sourceTile?.id else handoffTileId,
@@ -1625,7 +1665,7 @@ fun Tile8LauncherApp(
                         borrowedLaunchProgress = { flipProgress.value },
                         entranceRequest = startEntranceRequest,
                         entranceKind = startEntranceKind,
-                        entranceEnabled = entranceReady && currentScreen == LauncherScreen.START &&
+                        entranceEnabled = entranceReady && !settleHomeImmediately && currentScreen == LauncherScreen.START &&
                             !flipState.isRunning && activeInAppTile == null,
                         prehideForEntrance = !entranceReady,
                         interactionEnabled = entranceReady && !showCharms && !flipState.isRunning && activeInAppTile == null,
