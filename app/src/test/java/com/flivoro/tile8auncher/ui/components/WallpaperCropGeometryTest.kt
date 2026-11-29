@@ -5,6 +5,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WallpaperCropGeometryTest {
+    @Test fun editorShowsFullImageAndSelectionMapsToExport() {
+        val spec = WallpaperCropSpec(zoom = 2f, panX = -.4f, panY = .2f)
+        val selection = wallpaperCropSelection(400f, 200f, 300f, 400f, .5f, spec)
+        assertEquals(300f, selection.imageWidth, .001f)
+        assertEquals(150f, selection.imageHeight, .001f)
+        assertTrue(selection.left > selection.imageLeft)
+        assertTrue(selection.right < selection.imageLeft + selection.imageWidth)
+        assertEquals(.5f, selection.width / selection.height, .001f)
+        val exported = wallpaperCropFrame(400f, 200f, 100f, 200f, spec)
+        assertEquals(-exported.left / exported.width,
+            (selection.left - selection.imageLeft) / selection.imageWidth, .001f)
+        assertEquals(-exported.top / exported.height,
+            (selection.top - selection.imageTop) / selection.imageHeight, .001f)
+        val moved = moveWallpaperCropSelection(spec, selection, 10f, 0f)
+        val movedSelection = wallpaperCropSelection(400f, 200f, 300f, 400f, .5f, moved)
+        assertEquals(selection.left + 10f, movedSelection.left, .001f)
+    }
+
     @Test fun draggingToEachEdgeUsesTheRequestedImageRegion() {
         val left = wallpaperCropFrame(4000f, 2000f, 100f, 200f,
             WallpaperCropSpec(panX = 1f))

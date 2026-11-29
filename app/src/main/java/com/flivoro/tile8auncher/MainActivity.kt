@@ -45,6 +45,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.withFrameNanos
@@ -154,6 +155,7 @@ class MainActivity : ComponentActivity() {
     private var pendingLaunchIntent: Intent? = null
     private var launchHandoffPending = false
     private var launcherResumed = false
+    private var launcherStopped = false
     private var homeIntentPending = false
     private val entranceHandler = Handler(Looper.getMainLooper())
     private val entranceRecovery = LauncherEntranceRecovery(
@@ -410,6 +412,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStop() {
+        super.onStop()
+        launcherStopped = true
+    }
+
     private fun scheduleClassicPhoneResume() {
         // Start the genuine return on the next composed frame, without a
         // forced 200ms hidden launcher window or a second HOME replay.
@@ -436,6 +443,7 @@ class MainActivity : ComponentActivity() {
         val homeWasPending = homeIntentPending
         homeIntentPending = false
         launcherResumed = true
+        launcherStopped = false
 
         val gatedBySystem = deviceRequiresEntranceGate()
         if (gatedBySystem) {
@@ -468,19 +476,20 @@ class MainActivity : ComponentActivity() {
                     if (homeWasPending) pendingClassicHomeReturn = true
                     scheduleClassicPhoneResume()
                 } else {
+                    // No new entrance: changing the Back-motion flag itself
+                    // is a clock key, so keep the already-settled pose.
                     entranceReady = true
-                    phoneResumeUsesBackMotion = false
                 }
             } else {
                 entranceReady = true
                 val mobileBackReturn = mode == LauncherUiMode.MOBILE_10 &&
                     mobileExternalAppLaunched && !homeWasPending
                 mobileExternalAppLaunched = false
-                phoneResumeUsesBackMotion = mobileBackReturn
                 val desktopBackReturn = mode == LauncherUiMode.DESKTOP &&
                     desktopExternalAppLaunched && !homeWasPending
                 desktopExternalAppLaunched = false
                 if (mobileBackReturn || desktopBackReturn) {
+                    phoneResumeUsesBackMotion = mobileBackReturn
                     entranceKind = StartEntranceKind.RETURN
                     entranceRequest++
                 } else if (homeWasPending) {
@@ -513,7 +522,8 @@ class MainActivity : ComponentActivity() {
                     launcherResumed, entranceReady, activeInAppTile != null,
                     flipState.isRunning, if (mode == LauncherUiMode.DESKTOP)
                         desktopStartSettled else !phoneAllAppsVisible,
-                    startupEntrancePending,
+                    startupEntrancePending, launcherStopped,
+                    classicExternalAppLaunched || mobileExternalAppLaunched || desktopExternalAppLaunched,
                 )) return
             phoneResumeUsesBackMotion = false
             mobileExternalAppLaunched = false

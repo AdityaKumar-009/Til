@@ -4,5 +4,6 @@ package com.flivoro.tile8auncher
 internal fun shouldIgnoreSettledHome(
     resumed: Boolean, entranceReady: Boolean, internalAppOpen: Boolean,
     launchRunning: Boolean, startVisible: Boolean, startupPending: Boolean,
-): Boolean = resumed && entranceReady && !internalAppOpen &&
-    !launchRunning && startVisible && !startupPending
+    stopped: Boolean = false, externalAppLaunched: Boolean = false,
+): Boolean = (resumed || (!stopped && !externalAppLaunched)) && entranceReady &&
+    !internalAppOpen && !launchRunning && startVisible && !startupPending
