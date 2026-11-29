@@ -24,6 +24,8 @@ internal object WindowsLaunchMotion {
         .34f, .49f, .60f, .72f, .80f, .85f, .92f, .968f, .987f, .998f, 1f))
     private val travelX = MotionCurve(times, floatArrayOf(0f, .085f, .25f, .38f, .465f,
         .515f, .563f, .64f, .79f, .88f, .916f, .954f, .979f, .991f, .998f, 1f))
+    private val travelY = MotionCurve(times, floatArrayOf(0f, .065f, .18f, .27f, .36f,
+        .50f, .735f, .81f, .867f, .908f, .928f, .959f, .986f, .993f, .999f, 1f))
 
     fun rotationFractionAtProgress(progress: Float): Float =
         turn.at(progress.coerceIn(0f, 1f) * DurationMillis) / 180f
@@ -62,10 +64,10 @@ internal object WindowsLaunchMotion {
     }
 
     /**
-     * Keep a single visible icon on the rotating plane. Horizontal
-     * foreshortening is intentional; vertical size is a continuous,
-     * monotonic 1.0 -> 1.18 scale, independent of card expansion/perspective.
-     * This prevents a tall stretched front glyph collapsing into a tiny back glyph.
+     * The tile follows the original measured Windows motion. Its artwork has
+     * one projective center and one size track on both faces. A source label
+     * offset is carried in screen pixels rather than being stretched by the
+     * rapidly growing card. No second screen-space journey or face-switch key.
      */
     fun continuousLogoQuad(frame: LaunchFrame, source: Rect, width: Float, height: Float,
                            artwork: Rect): Quad {
@@ -74,41 +76,23 @@ internal object WindowsLaunchMotion {
         val cardHeight = mix(source.height, height, frame.expansion)
         val offsetX = (artwork.center.x - source.width * .5f) * (1f - frame.expansion)
         val cx = .5f + offsetX / cardWidth * if (frame.isFrontFace) 1f else -1f
-        // Keep the artwork attached to the card's own vertical midpoint.
-        // Preserve a non-centered source layout (e.g. space for the label)
-        // exactly at t=0, then gently settle that small offset in the first
-        // fifth of the motion. Centered artwork never changes its local Y.
-        val centering = (frame.timelineProgress / .2f).coerceIn(0f, 1f)
-        val remaining = 1f - centering * centering * (3f - 2f * centering)
-        val cy = .5f + (artwork.center.y / source.height - .5f) * remaining
+        val midline = frame.quad.subQuad(Rect(cx, .5f, cx, .5f)).topLeft
         val hw = artwork.width * scale / cardWidth * .5f
         val hh = artwork.height * scale / cardHeight * .5f
-        val projected = frame.quad.subQuad(Rect(cx - hw, cy - hh, cx + hw, cy + hh))
-        val center = frame.quad.subQuad(Rect(cx, cy, cx, cy)).topLeft
+        val projected = frame.quad.subQuad(Rect(cx - hw, .5f - hh, cx + hw, .5f + hh))
         val projectedHeight = ((projected.bottomLeft.y - projected.topLeft.y) +
             (projected.bottomRight.y - projected.topRight.y)) * .5f
-        val correction = (artwork.height * scale / projectedHeight.coerceAtLeast(.0001f))
-        // Correct size about the physical center only. Never translate the
-        // icon separately from the card or reset its position at a face change.
-        fun corrected(point: Offset) = center + (point - center) * correction
+        val correction = artwork.height * scale / projectedHeight.coerceAtLeast(.0001f)
+        // The icon stays attached to the tile's projected vertical midline.
+        // The only relative motion is the original, usually tiny source
+        // label offset fading smoothly to zero. It never grows with the card.
+        val phase = (frame.expansion / .5f).coerceIn(0f, 1f)
+        val remaining = 1f - phase * phase * (3f - 2f * phase)
+        val center = Offset(midline.x,
+            midline.y + (artwork.center.y - source.height * .5f) * remaining)
+        fun corrected(point: Offset) = center + (point - midline) * correction
         return Quad(corrected(projected.topLeft), corrected(projected.topRight),
             corrected(projected.bottomRight), corrected(projected.bottomLeft))
-    }
-
-    /** Integrated smoothstep velocity: C2 joins, no change of speed at 50%. */
-    internal fun logoTravelFraction(progress: Float): Float {
-        val p = progress.coerceIn(0f, 1f)
-        val ramp = .25f
-        val normalization = 1f - ramp
-        fun start(t: Float): Float {
-            val u = t / ramp
-            return ramp * u * u * u * (1f - .5f * u) / normalization
-        }
-        return when {
-            p <= ramp -> start(p)
-            p >= 1f - ramp -> 1f - start(1f - p)
-            else -> (p - ramp * .5f) / normalization
-        }
     }
 
     fun sourceBounds(source: Rect, width: Float, height: Float): Rect {
@@ -125,18 +109,17 @@ internal object WindowsLaunchMotion {
     }
 
     fun frame(progress: Float, source: Rect, width: Float, height: Float,
-              modern: Boolean = false, travelProgress: Float = progress): LaunchFrame {
+              modern: Boolean = false): LaunchFrame {
         require(width.isFinite() && height.isFinite() && width > 0f && height > 0f)
         val p = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
-        val travel = if (travelProgress.isFinite()) travelProgress.coerceIn(0f, 1f) else p
         val src = sourceBounds(source, width, height)
-        if (p == 0f) return LaunchFrame(Quad.of(src), true, 0f, 0f, p)
-        if (p == 1f) return LaunchFrame(Quad.of(Rect(0f, 0f, width, height)), false, 180f, 1f, p)
+        if (p == 0f) return LaunchFrame(Quad.of(src), true, 0f, 0f)
+        if (p == 1f) return LaunchFrame(Quad.of(Rect(0f, 0f, width, height)), false, 180f, 1f)
         if (modern) {
             val t = 1f - (1f - p) * (1f - p) * (1f - p)
             val rect = Rect(mix(src.left, 0f, t), mix(src.top, 0f, t),
                 mix(src.right, width, t), mix(src.bottom, height, t))
-            return LaunchFrame(Quad.of(rect), false, 0f, t, p)
+            return LaunchFrame(Quad.of(rect), false, 0f, t)
         }
 
         val ms = p * DurationMillis
@@ -146,7 +129,7 @@ internal object WindowsLaunchMotion {
         val cardHeight = mix(src.height, height, expansion)
         val origin = Offset(width * .5f, height * .5f)
         val center = Offset(mix(src.center.x, origin.x, travelX.at(ms)),
-            mix(src.center.y, origin.y, logoTravelFraction(travel)))
+            mix(src.center.y, origin.y, travelY.at(ms)))
         // 2160 px at the reference's 1920 x 1080 resolution. Scaling with the
         // viewport preserves perspective at different densities and orientations.
         val camera = max(width, height) * 1.125f
@@ -171,7 +154,7 @@ internal object WindowsLaunchMotion {
         val nearestEdge = min(min(src.left, width - src.right),
             min(src.top, height - src.bottom)).coerceAtLeast(0f)
         val margin = min(nearestEdge, min(width, height) * .012f) * sin(PI.toFloat() * p)
-        return LaunchFrame(quad.contained(width, height, margin, center), front, angle, expansion, travel)
+        return LaunchFrame(quad.contained(width, height, margin, center), front, angle, expansion)
     }
 
     private fun mix(a: Float, b: Float, t: Float) = a + (b - a) * t
@@ -182,7 +165,6 @@ internal data class LaunchFrame(
     val isFrontFace: Boolean,
     val rotationDegrees: Float,
     val expansion: Float,
-    val timelineProgress: Float = expansion,
 )
 
 /** Corners always ordered for an upright texture: TL, TR, BR, BL. */

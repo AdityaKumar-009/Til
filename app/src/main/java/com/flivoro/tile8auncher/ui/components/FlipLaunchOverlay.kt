@@ -207,8 +207,12 @@ fun FlipLaunchOverlay(
         var logoRecorded by remember(tile.id, state.sourceBounds) { mutableStateOf(false) }
         val captureModifier = if (sharedLogo) Modifier
             .onGloballyPositioned { coordinates ->
-                val measured = sourceLogoBounds(coordinates, windowOrigin)
-                if (measured.width > 0f && measured.height > 0f) sourceLogo = measured
+                // Freeze measured geometry with its recorded artwork. Layout
+                // callbacks from a later frame must not move the same icon.
+                if (!logoRecorded) {
+                    val measured = sourceLogoBounds(coordinates, windowOrigin)
+                    if (measured.width > 0f && measured.height > 0f) sourceLogo = measured
+                }
             }
             .drawWithContent {
                 if (sourceLogo == null) {
@@ -247,8 +251,7 @@ fun FlipLaunchOverlay(
                         modern -> 1f - cbrt(1f - state.timing.transform(time))
                         else -> WindowsLaunchMotion.progressForRotation(state.timing.transform(time))
                     }
-                    WindowsLaunchMotion.frame(motionProgress, source, width, height, modern,
-                        travelProgress = time)
+                    WindowsLaunchMotion.frame(motionProgress, source, width, height, modern)
                 }
             }
         }

@@ -108,30 +108,25 @@ class LaunchLogoMotionTest {
     }
 
     @Test
-    fun `logo remains at the physical card midpoint throughout rotation`() {
+    fun `centered artwork follows the original card midline at every 10 ms`() {
         for ((w, h) in listOf(1080f to 2400f, 2400f to 1080f)) {
-            for (top in listOf(20f, h * .5f - 100f, h - 220f)) {
-                for (left in listOf(20f, w - 220f)) {
-                    val source = Rect(left, top, left + 200f, top + 200f)
-                    for (offset in listOf(-20f, 0f, 20f)) {
-                        val art = Rect(60f, 60f + offset, 140f, 140f + offset)
-                        for (ms in 0..WindowsLaunchMotion.DurationMillis step 10) {
-                            val time = ms.toFloat() / WindowsLaunchMotion.DurationMillis
-                            for (motion in listOf(time, WindowsLaunchMotion.progressForRotation(time))) {
-                                val frame = WindowsLaunchMotion.frame(motion, source, w, h,
-                                    travelProgress = time)
+            for ((tw, th) in listOf(100f to 100f, 200f to 200f, 450f to 220f)) {
+                for (top in listOf(20f, h * .5f - th * .5f, h - th - 20f)) {
+                    for (left in listOf(20f, w - tw - 20f)) {
+                        val source = Rect(left, top, left + tw, top + th)
+                        for (offset in listOf(-15f, 0f, 15f)) {
+                            val art = Rect(tw * .5f - 25f, th * .5f - 25f + offset,
+                                tw * .5f + 25f, th * .5f + 25f + offset)
+                            for (ms in 0..WindowsLaunchMotion.DurationMillis step 10) {
+                                val time = ms.toFloat() / WindowsLaunchMotion.DurationMillis
+                                val frame = WindowsLaunchMotion.frame(time, source, w, h)
                                 val logo = WindowsLaunchMotion.continuousLogoQuad(frame, source, w, h, art)
-                                val actual = logo.subQuad(Rect(.5f, .5f, .5f, .5f)).topLeft
-                                val ramp = (time / .2f).coerceIn(0f, 1f)
-                                val v = .5f + offset / source.height *
-                                    (1f - ramp * ramp * (3f - 2f * ramp))
-                                val expected = frame.quad.subQuad(Rect(.5f, v, .5f, v)).topLeft
-                                assertEquals("logo left card center at $ms ms", expected.y, actual.y, .025f)
-                                assertEquals("logo moved horizontally off card center at $ms ms", expected.x, actual.x, .025f)
-                                val planeCenter = frame.quad.subQuad(Rect(.5f, .5f, .5f, .5f)).topLeft
-                                val expectedY = source.center.y + (h * .5f - source.center.y) *
-                                    WindowsLaunchMotion.logoTravelFraction(time)
-                                assertEquals("card vertical travel changed with turn speed", expectedY, planeCenter.y, .025f)
+                                val center = logo.subQuad(Rect(.5f, .5f, .5f, .5f)).topLeft
+                                val midline = frame.quad.subQuad(Rect(.5f, .5f, .5f, .5f)).topLeft
+                                val phase = (frame.expansion / .5f).coerceIn(0f, 1f)
+                                val expectedOffset = offset * (1f - phase * phase * (3f - 2f * phase))
+                                assertEquals("relative drift at $ms ms", expectedOffset, center.y - midline.y, .025f)
+                                assertEquals("horizontal center drift at $ms ms", midline.x, center.x, .025f)
                             }
                         }
                     }
@@ -141,18 +136,18 @@ class LaunchLogoMotionTest {
     }
 
     @Test
-    fun `card moves at constant speed through middle of the timeline`() {
-        val duration = WindowsLaunchMotion.DurationMillis.toFloat()
-        val step = 10f / duration
-        val speed = step / .75f
-        for (ms in 170..470 step 10) {
-            val p = ms / duration
-            assertEquals(speed, WindowsLaunchMotion.logoTravelFraction(p + step) -
-                WindowsLaunchMotion.logoTravelFraction(p), .00001f)
+    fun `original fast vertical card travel is preserved`() {
+        val w = 1080f
+        val h = 2400f
+        val source = Rect(80f, 50f, 280f, 250f)
+        // Reference calibration points from the earlier fitted travelY curve.
+        for ((ms, fraction) in listOf(0 to 0f, 100 to .27f, 167 to .50f,
+            200 to .735f, 267 to .867f, 300 to .908f, 650 to 1f)) {
+            val frame = WindowsLaunchMotion.frame(ms / 650f, source, w, h)
+            val center = frame.quad.subQuad(Rect(.5f, .5f, .5f, .5f)).topLeft
+            assertEquals("changed reference travel at $ms ms",
+                source.center.y + (h * .5f - source.center.y) * fraction, center.y, .15f)
         }
-        assertEquals(0f, WindowsLaunchMotion.logoTravelFraction(0f), .00001f)
-        assertEquals(.5f, WindowsLaunchMotion.logoTravelFraction(.5f), .00001f)
-        assertEquals(1f, WindowsLaunchMotion.logoTravelFraction(1f), .00001f)
     }
 
     private fun averageHeight(quad: Quad): Float =
