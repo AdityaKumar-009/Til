@@ -106,6 +106,8 @@ import com.flivoro.tile8auncher.ui.animation.StartEntranceMotion
 import com.flivoro.tile8auncher.ui.components.MetroIcon
 import com.flivoro.tile8auncher.ui.components.StartPersonalization
 import com.flivoro.tile8auncher.ui.components.WindowsTileFace
+import com.flivoro.tile8auncher.ui.components.PhoneTilePicture
+import com.flivoro.tile8auncher.ui.components.TileWallpaperCanvasTransform
 import com.flivoro.tile8auncher.ui.components.WindowsTileView
 import com.flivoro.tile8auncher.ui.components.borrowedPhoneScene
 import com.flivoro.tile8auncher.ui.components.storyLaunchActor
@@ -1629,6 +1631,9 @@ fun StartScreen(
                                             label = "Win81TileSelectionFloat",
                                         )
                                         val widgetIds = LauncherFeatureStore.widgetStackIds(context, tile.id)
+                                        val wallpaperTransform = remember(tile.id, borrowedLaunchStyle) {
+                                            TileWallpaperCanvasTransform()
+                                        }
 
                                         DisposableEffect(tile.id) {
                                             onDispose {
@@ -1749,6 +1754,7 @@ fun StartScreen(
                                                         .coerceIn(0f, 1f),
                                                     allApps = false,
                                                     density = dragDensity.density,
+                                                    wallpaperTransform = wallpaperTransform.takeIf { tilePictureMode },
                                                 )
                                                 // During a drag the grid copy is only the live
                                                 // placeholder. A separate absolute proxy follows
@@ -1796,24 +1802,19 @@ fun StartScreen(
                                                     appIcon = appIcon,
                                                     backgroundContent = if (tilePictureMode) {
                                                         {
-                                                            com.flivoro.tile8auncher.ui.components.PhoneTilePicture(
+                                                            PhoneTilePicture(
                                                                 modifier = Modifier.fillMaxSize(),
                                                                 wallpaperStyle = tileWallpaperStyle,
-                                                                // Window-fixed wallpaper fragments across the
-                                                                // complete horizontally scrolling Start grid.
-                                                                // Unscrolling the absolute band coordinate
-                                                                // makes neighboring tiles reveal one canvas.
-                                                                tileLeftPx = bandItemWidthsPx.take(bandIndex).sum() +
-                                                                    with(dragDensity) { targetX.toPx() } -
-                                                                    absoluteStartScrollPx(
-                                                                        bandItemWidthsPx,
-                                                                        listState.firstVisibleItemIndex,
-                                                                        listState.firstVisibleItemScrollOffset,
-                                                                    ),
-                                                                tileTopPx = with(dragDensity) { targetY.toPx() },
-                                                                gridWidthPx = with(dragDensity) { layoutWidth.toPx() },
-                                                                gridHeightPx = with(dragDensity) {
-                                                                    (metrics.bandHeightDp + groupLabelHeightDp).dp.toPx()
+                                                                tileLeftPx = 0f, tileTopPx = 0f,
+                                                                gridWidthPx = 1f, gridHeightPx = 1f,
+                                                                outerWindowTransform = wallpaperTransform::applyTo,
+                                                                redrawSignal = {
+                                                                    entrance.value
+                                                                    listState.firstVisibleItemIndex
+                                                                    listState.firstVisibleItemScrollOffset
+                                                                    selectionScale
+                                                                    reorderTranslation
+                                                                    Unit
                                                                 },
                                                             )
                                                         }
@@ -1915,6 +1916,10 @@ fun StartScreen(
                                     tile = draggedTile,
                                     appIcon = ghostIcon,
                                     modifier = Modifier.fillMaxSize(),
+                                    backgroundContent = if (tilePictureMode) {
+                                        { PhoneTilePicture(Modifier.fillMaxSize(), tileWallpaperStyle,
+                                            0f, 0f, 1f, 1f) }
+                                    } else null,
                                 )
                             }
                         }
@@ -1959,6 +1964,10 @@ fun StartScreen(
                                     tile = draggedTile,
                                     appIcon = dragIcon,
                                     modifier = Modifier.fillMaxSize(),
+                                    backgroundContent = if (tilePictureMode) {
+                                        { PhoneTilePicture(Modifier.fillMaxSize(), tileWallpaperStyle,
+                                            0f, 0f, 1f, 1f) }
+                                    } else null,
                                 )
                                 Windows81SelectionCheck(
                                     modifier = Modifier

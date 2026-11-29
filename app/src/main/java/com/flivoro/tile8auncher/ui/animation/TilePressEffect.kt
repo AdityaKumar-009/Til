@@ -66,6 +66,7 @@ fun Modifier.metroTilePress(
     onLayoutShift: (delta: Offset) -> Unit = {},
     onDragEnd: () -> Unit = {},
     onDragCancel: () -> Unit = onDragEnd,
+    onWallpaperFrame: ((() -> Unit) -> Unit)? = null,
 ): Modifier = composed {
     val coordsHolder = remember { TileCoordinatesHolder() }
     val density = LocalDensity.current
@@ -120,6 +121,10 @@ fun Modifier.metroTilePress(
         ),
         label = "TileRotY",
     )
+
+    onWallpaperFrame?.invoke {
+        scaleX.value; scaleY.value; rotationX.value; rotationY.value; Unit
+    }
 
     fun clearPressedVisual() {
         isPressed = false

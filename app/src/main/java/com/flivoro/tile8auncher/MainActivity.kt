@@ -96,6 +96,7 @@ import com.flivoro.tile8auncher.ui.apps.AllAppsScreen
 import com.flivoro.tile8auncher.ui.components.FingerFollowingVerticalNavigation
 import com.flivoro.tile8auncher.ui.components.FlipLaunchOverlay
 import com.flivoro.tile8auncher.ui.components.LocalStoryLaunchScene
+import com.flivoro.tile8auncher.ui.components.LocalTileWallpaperRedraw
 import com.flivoro.tile8auncher.ui.components.StoryLaunchScene
 import com.flivoro.tile8auncher.ui.phone.PhoneLaunchSourceFace
 import com.flivoro.tile8auncher.ui.phone.PhoneLaunchDestinationIcon
@@ -807,7 +808,10 @@ fun Tile8LauncherApp(
         flipState.masterLaunchAnimation, storyRunning) {
         if (storyRunning) StoryLaunchScene(flipState) { flipProgress.value } else null
     }
-    CompositionLocalProvider(LocalStoryLaunchScene provides storyScene) {
+    CompositionLocalProvider(
+        LocalStoryLaunchScene provides storyScene,
+        LocalTileWallpaperRedraw provides { flipProgress.value; drawerProgress.floatValue; Unit },
+    ) {
     var localStartEntranceRequest by remember { mutableIntStateOf(0) }
     var startEntranceKind by remember(entranceRequest, homeRequest) { mutableStateOf(entranceKind) }
     var localPhoneResumeUsesBackMotion by remember(entranceRequest, homeRequest) {

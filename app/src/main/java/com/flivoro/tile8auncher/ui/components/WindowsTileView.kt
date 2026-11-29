@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -85,10 +86,20 @@ fun WindowsTileView(
     onDragEnd: () -> Unit = {},
     onDragCancel: () -> Unit = onDragEnd,
 ) {
+    val inheritedWallpaperFrame = LocalTileWallpaperRedraw.current
+    val pressWallpaperFrame = remember { TileWallpaperRedraw() }
     WindowsTileFace(
         tile = tile,
         appIcon = appIcon,
-        backgroundContent = backgroundContent,
+        backgroundContent = backgroundContent?.let { content ->
+            {
+                CompositionLocalProvider(LocalTileWallpaperRedraw provides {
+                    inheritedWallpaperFrame()
+                    pressWallpaperFrame.frame?.invoke()
+                    Unit
+                }) { content() }
+            }
+        },
         modifier = modifier
             .storyLaunchActor(tile.id, com.flivoro.tile8auncher.ui.animation.LaunchOrigin.START)
             .metroTilePress(
@@ -101,6 +112,9 @@ fun WindowsTileView(
                 onLayoutShift = onDragLayoutShift,
                 onDragEnd = onDragEnd,
                 onDragCancel = onDragCancel,
+                onWallpaperFrame = if (backgroundContent != null) {
+                    { frame -> pressWallpaperFrame.frame = frame }
+                } else null,
             ),
     )
 }

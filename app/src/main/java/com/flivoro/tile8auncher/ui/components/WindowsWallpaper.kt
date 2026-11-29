@@ -14,6 +14,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -27,6 +30,10 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -38,12 +45,16 @@ import kotlin.math.roundToInt
 
 
 /**
- * Draw a single cropped fragment of the *shared* phone Start wallpaper.
+ * Paint a moving tile as a window onto one viewport-fixed wallpaper. The tile
+ * is a local rectangular mask; the shader samples WINDOW coordinates, never
+ * a cropped bitmap that scales/rotates with the tile. All three skins use the
+ * same image, cover scale, origin and shader projection.
  *
- * Unlike a wallpaper layer behind the grid, this fragment lives inside the tile's
- * own Compose graphics transform, so its pixels take the same opening/closing
- * pose as the icon and label. The bitmap cache is shared by all tiles.
+ * Legacy grid/crop arguments are accepted for existing callers but no longer
+ * control the wallpaper's placement. Explicit canvas transforms (not visible
+ * to Compose LayoutCoordinates) are composed with the actual layout geometry.
  */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun PhoneTilePicture(
     modifier: Modifier = Modifier,
@@ -52,80 +63,89 @@ fun PhoneTilePicture(
     tileTopPx: Float,
     gridWidthPx: Float,
     gridHeightPx: Float,
-    /** Undo the tile's animation matrix AFTER clipping to its moving face. */
     inverseTileProjection: ((Float, Float) -> Matrix?)? = null,
-    /** Keep the same wallpaper plane beyond its original Start grid while a folder is open. */
     extendOutsideGrid: Boolean = false,
-    /** Scale the original tile fragment into the launch panel instead of sampling a new crop. */
     sourceCropSizePx: Size? = null,
+    outerWindowTransform: ((Matrix) -> Unit)? = null,
+    redrawSignal: (() -> Unit)? = null,
 ) {
+    val host = LocalView.current
+    val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
+    val inheritedRedraw = LocalTileWallpaperRedraw.current
+    val windowProjection = LocalTileWallpaperWindowProjection.current
+    var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    // Observe layout changes as well as the draw-phase animation clocks.
+    var placedCorners by remember { mutableStateOf<List<Offset>>(emptyList()) }
+    var planeSize by remember(host, configuration, density.density) {
+        mutableStateOf(Size(
+            host.width.takeIf { it > 0 }?.toFloat()
+                ?: (configuration.screenWidthDp * density.density).coerceAtLeast(1f),
+            host.height.takeIf { it > 0 }?.toFloat()
+                ?: (configuration.screenHeightDp * density.density).coerceAtLeast(1f),
+        ))
+    }
     val uri = StartPersonalization.customWallpaperUri
     val bitmap = if (uri != null) {
         rememberCustomWallpaperBitmap(uri)
     } else if (wallpaperStyle > 0) {
         rememberWallpaperBitmap(wallpaperResourceId(wallpaperStyle))
     } else {
-        // Style 0 is procedural, but TILE_PICTURE still needs real shared pixels.
-        // Render the native purple ribbons once and sample them just like a stock photo.
-        remember(gridWidthPx, gridHeightPx) {
-            ProceduralPurpleWallpaper.bitmap(gridWidthPx, gridHeightPx)
+        remember(planeSize) {
+            ProceduralPurpleWallpaper.bitmap(planeSize.width, planeSize.height)
         }
     }
     val overlay = if (uri != null)
         StartPersonalization.customWallpaperOverlay.coerceIn(0f, .72f) else 0f
-    val paint = remember {
-        Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+    val shader = remember(bitmap) {
+        bitmap?.let { BitmapShader(it, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) }
     }
-    val extendedShader = remember(bitmap, extendOutsideGrid) {
-        val edge = if (extendOutsideGrid) Shader.TileMode.MIRROR else Shader.TileMode.CLAMP
-        bitmap?.let { BitmapShader(it, edge, edge) }
-    }
+    val paint = remember { Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG) }
+    val shade = remember { Paint() }
     val shaderMatrix = remember { Matrix() }
-    androidx.compose.foundation.Canvas(modifier) {
-        if (bitmap != null && bitmap.width > 0 && bitmap.height > 0) {
-            val scale = max(
-                gridWidthPx / bitmap.width.coerceAtLeast(1),
-                gridHeightPx / bitmap.height.coerceAtLeast(1),
-            )
-            val scaledWidth = bitmap.width * scale
-            val scaledHeight = bitmap.height * scale
-            val x = (gridWidthPx - scaledWidth) * .5f - tileLeftPx
-            val y = (gridHeightPx - scaledHeight) * .5f - tileTopPx
-            drawIntoCanvas { canvas ->
-                val native = canvas.nativeCanvas
-                val save = native.save()
-                native.clipRect(0f, 0f, size.width, size.height)
-                sourceCropSizePx?.let { crop ->
-                    if (crop.width > 0f && crop.height > 0f) {
-                        native.scale(size.width / crop.width, size.height / crop.height)
-                    }
-                }
-                // The clip stays on the animated tile, while bitmap sampling is
-                // transformed back into the unchanged Start wallpaper plane.
-                // This is Disco's static-wallpaper-through-moving-tiles effect.
-                inverseTileProjection?.invoke(size.width, size.height)?.let(native::concat)
-                if ((extendOutsideGrid || inverseTileProjection != null) && extendedShader != null) {
-                    // Moving masks can reach beyond the bitmap. Extend edge
-                    // pixels instead of leaving holes; folders retain mirroring.
-                    shaderMatrix.setScale(scale, scale)
-                    shaderMatrix.postTranslate(x, y)
-                    extendedShader.setLocalMatrix(shaderMatrix)
-                    paint.shader = extendedShader
-                    native.drawPaint(paint)
-                    paint.shader = null
-                } else {
-                    native.drawBitmap(bitmap, null,
-                        android.graphics.RectF(x, y, x + scaledWidth, y + scaledHeight),
-                        paint)
-                }
-                if (overlay > 0f) {
-                    native.drawColor(
-                        android.graphics.Color.argb((overlay * 255).toInt(), 0, 0, 0),
-                    )
-                }
-                native.restoreToCount(save)
+    val origin = remember { IntArray(2) }
+    androidx.compose.foundation.Canvas(modifier.onGloballyPositioned { measured ->
+        coordinates = measured
+        placedCorners = wallpaperWindowCorners(measured)
+        if (host.width > 0 && host.height > 0)
+            planeSize = Size(host.width.toFloat(), host.height.toFloat())
+    }) {
+        // Explicit reads invalidate the shader even if an ancestor's animation
+        // is GPU-layer-only and does not cause a new placement callback.
+        inheritedRedraw()
+        redrawSignal?.invoke()
+        if (placedCorners.isEmpty() || bitmap == null || shader == null) return@Canvas
+        val measured = coordinates?.takeIf { it.isAttached } ?: return@Canvas
+        val localToWindow = if (windowProjection != null) {
+            windowProjection(size.width, size.height) ?: return@Canvas
+        } else {
+            val actual = wallpaperWindowMatrix(measured) ?: return@Canvas
+            inverseTileProjection?.invoke(size.width, size.height)?.let { inverse ->
+                val forward = Matrix()
+                if (!inverse.invert(forward)) return@Canvas
+                actual.preConcat(forward)
+            }
+            outerWindowTransform?.invoke(actual)
+            actual
+        }
+        host.getLocationInWindow(origin)
+        if (!stationaryWallpaperShaderMatrix(
+                shaderMatrix, localToWindow, bitmap.width, bitmap.height,
+                planeSize.width, planeSize.height, origin[0].toFloat(), origin[1].toFloat(),
+            )) return@Canvas
+        shader.setLocalMatrix(shaderMatrix)
+        paint.shader = shader
+        drawIntoCanvas { canvas ->
+            val native = canvas.nativeCanvas
+            // Do not concat an inverse onto the canvas: that moves the clip
+            // and can be lost across Android RenderNodes. Only the shader moves.
+            native.drawRect(0f, 0f, size.width, size.height, paint)
+            if (overlay > 0f) {
+                shade.color = android.graphics.Color.argb((overlay * 255).toInt(), 0, 0, 0)
+                native.drawRect(0f, 0f, size.width, size.height, shade)
             }
         }
+        paint.shader = null
     }
 }
 

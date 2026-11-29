@@ -139,7 +139,7 @@ internal fun Modifier.storyLaunchActor(
     val potentialSource = sourceCandidate && scene.isSelected(id) &&
         scene.state.sourceBounds.width > 1f && scene.state.sourceBounds.height > 1f
     val token = remember(scene, id) { Any() }
-    val capturedLayer = if (potentialSource) rememberGraphicsLayer() else null
+    val capturedLayer = if (potentialSource && !scene.state.sourcePictureMode) rememberGraphicsLayer() else null
     val measured = this.onGloballyPositioned {
         bounds = Rect(it.positionInWindow(), Size(it.size.width.toFloat(), it.size.height.toFloat()))
         // Claim the source as soon as Android lays it out. Relying on a
@@ -360,7 +360,7 @@ internal fun StoryLaunchOverlay(
             }
         }
         fun frame() = currentFrame
-        fun reconstructedFaceAlpha(): Float = if (scene.sourceLayer == null) 1f
+        fun reconstructedFaceAlpha(): Float = if (state.sourcePictureMode || scene.sourceLayer == null) 1f
             else StoryLaunchMotion.ease(0f, .16f, scene.traveledPhase)
 
         Box(Modifier.fillMaxSize().graphicsLayer {
@@ -418,17 +418,18 @@ internal fun StoryLaunchOverlay(
                 alpha = frame().sourceAlpha *
                     (1f - sourceColorArrival(scene.progress()))
             }) {
-                if (sourceBackground != null) {
-                    sourceBackground(Modifier.fillMaxSize())
-                } else if (state.sourcePictureMode) {
+                if (state.sourcePictureMode) {
+                    // Re-sample the stationary plane at every moving panel pixel.
+                    // Never scale the captured tile image in a Story animation.
                     PhoneTilePicture(
                         modifier = Modifier.fillMaxSize(),
                         wallpaperStyle = state.sourceWallpaperStyle,
-                        tileLeftPx = state.sourceBounds.left - origin.x,
-                        tileTopPx = state.sourceBounds.top - origin.y,
-                        gridWidthPx = w,
-                        gridHeightPx = h,
+                        tileLeftPx = 0f, tileTopPx = 0f,
+                        gridWidthPx = w, gridHeightPx = h,
+                        redrawSignal = { scene.traveledPhase; scene.progress(); Unit },
                     )
+                } else if (sourceBackground != null) {
+                    sourceBackground(Modifier.fillMaxSize())
                 }
             }
         }
@@ -531,7 +532,7 @@ internal fun StoryLaunchOverlay(
         Box(Modifier.fillMaxSize().graphicsLayer {
             alpha = 1f - reconstructedFaceAlpha()
         }.drawWithContent {
-            scene.sourceLayer?.let { layer ->
+            if (!state.sourcePictureMode) scene.sourceLayer?.let { layer ->
                 if (layer.size.width > 0 && layer.size.height > 0) {
                     scale(size.width / layer.size.width, size.height / layer.size.height, Offset.Zero) {
                         drawLayer(layer)

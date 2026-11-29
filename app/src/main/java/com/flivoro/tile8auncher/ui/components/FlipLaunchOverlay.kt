@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -215,6 +216,14 @@ fun FlipLaunchOverlay(
             }
         }
         fun frame(): LaunchFrame = currentFrame
+        fun photoWindowProjection(points: FloatArray): Matrix? {
+            val projected = FloatArray(8)
+            frame().quad.writeTo(projected)
+            val matrix = Matrix()
+            if (!matrix.setPolyToPoly(points, 0, projected, 0, 4)) return null
+            matrix.postTranslate(windowOrigin.x, windowOrigin.y)
+            return matrix
+        }
 
         Box(Modifier.fillMaxSize().onGloballyPositioned { windowOrigin = it.positionInWindow() }) {
             // Both faces have fixed layout dimensions. Progress is read only during
@@ -229,6 +238,8 @@ fun FlipLaunchOverlay(
                 frame = ::frame, visible = { it.isFrontFace && !modern && !allApps },
                 onDrawn = { if (progress.value <= 0f) sourceFrameDrawn = true },
             )
+            CompositionLocalProvider(LocalTileWallpaperWindowProjection provides
+                { _, _ -> photoWindowProjection(frontRect) }) {
             if (sourceFace != null) {
                 sourceFace(physicalSource)
             } else {
@@ -257,6 +268,7 @@ fun FlipLaunchOverlay(
                         .alpha(0f) else Modifier,
                 )
             }
+            }
             val iconSize = with(density) { (min(width, height) * .20f).toDp() }
                 .coerceIn(48.dp, 104.dp)
             Box(
@@ -271,6 +283,18 @@ fun FlipLaunchOverlay(
                     .background(state.accentColor),
                 contentAlignment = Alignment.Center,
             ) {
+                if (modern && state.sourcePictureMode && !allApps) {
+                    CompositionLocalProvider(LocalTileWallpaperWindowProjection provides
+                        { _, _ -> photoWindowProjection(backRect) }) {
+                        PhoneTilePicture(
+                            modifier = Modifier.fillMaxSize().graphicsLayer {
+                                alpha = 1f - sourceColorArrival(progress.value)
+                            },
+                            wallpaperStyle = state.sourceWallpaperStyle,
+                            tileLeftPx = 0f, tileTopPx = 0f, gridWidthPx = width, gridHeightPx = height,
+                        )
+                    }
+                }
                 if (destinationContent != null) {
                     destinationContent()
                 } else if (destinationIcon != null) {
