@@ -375,7 +375,9 @@ class MainActivity : ComponentActivity() {
                     onDismissFlip = {
                         // The old scene may finish in the same frame as HOME
                         // or a new launch. Never dismiss the replacement scene.
-                        if (flipState === launchSnapshot) {
+                        if (flipState === launchSnapshot &&
+                            (launcherResumed || launchHandoffPending ||
+                                launchSnapshot.direction == FlipAnimationDirection.REVERSE)) {
                             restoredStoryReturn = false
                             flipState = FlipAnimationState(isRunning = false)
                             pendingLaunchIntent = null
@@ -463,7 +465,9 @@ class MainActivity : ComponentActivity() {
             phoneResumeUsesBackMotion = false
             finishStartupEntranceGate()
         } else if (homeAlreadyRequested) {
-            entranceReady = true
+            // Start the clock only after the launcher is resumed; Android
+            // must not consume the entrance behind the outgoing app.
+            playCompletedHomeEntrance()
         } else if (homeWasPending && currentHomeLaunchAction() == HomeLaunchAction.DEFAULT_START) {
             returnHomeAfterCompletedLaunch()
         } else if (pendingStoryReturn != null ||
@@ -479,6 +483,7 @@ class MainActivity : ComponentActivity() {
             pendingStoryReturn = null
             classicExternalAppLaunched = false
             mobileExternalAppLaunched = false
+            desktopExternalAppLaunched = false
             phoneResumeUsesBackMotion = false
             pendingClassicHomeReturn = false
         } else {
@@ -666,7 +671,13 @@ class MainActivity : ComponentActivity() {
         // receives the request must not start another entrance.
         phoneAllAppsVisible = false
         desktopStartSettled = true
+        if (!completedHomeAwaitingResume) playCompletedHomeEntrance()
+    }
+
+    private fun playCompletedHomeEntrance() {
+        entranceReady = true
         entranceKind = StartEntranceKind.RETURN
+        phoneResumeUsesBackMotion = false
         entranceRequest++
         homeRequest++
         completedHomeRequest = homeRequest
@@ -780,7 +791,7 @@ class MainActivity : ComponentActivity() {
     private fun handleTileLaunch(tile: TileModel, expectedLaunch: FlipAnimationState) {
         // A render completion can already be queued when HOME clears the
         // animation. Validate the current launch, not the old Compose closure.
-        if (flipState !== expectedLaunch || !canDispatchForwardLaunch(flipState.isRunning,
+        if (!launcherResumed || flipState !== expectedLaunch || !canDispatchForwardLaunch(flipState.isRunning,
                 flipState.direction == FlipAnimationDirection.FORWARD,
                 flipState.sourceTile?.id == tile.id, launchHandoffPending) ||
             activeInAppTile != null) return
