@@ -108,40 +108,40 @@ class LaunchLogoMotionTest {
     }
 
     @Test
-    fun `off center logo vertical travel is monotonic with no midpoint impulse`() {
+    fun `logo remains at the physical card midpoint throughout rotation`() {
         for ((w, h) in listOf(1080f to 2400f, 2400f to 1080f)) {
             for (top in listOf(20f, h * .5f - 100f, h - 220f)) {
                 for (left in listOf(20f, w - 220f)) {
                     val source = Rect(left, top, left + 200f, top + 200f)
-                    val art = Rect(60f, 45f, 140f, 125f)
-                    val startY = source.top + art.center.y
-                    val endY = h * .5f
-                    val direction = if (endY >= startY) 1f else -1f
-                    var previousY = startY
-                    var previousDelta = 0f
-                    for (ms in 0..WindowsLaunchMotion.DurationMillis step 10) {
-                        val frame = WindowsLaunchMotion.frame(ms.toFloat() / WindowsLaunchMotion.DurationMillis, source, w, h)
-                        val logo = WindowsLaunchMotion.continuousLogoQuad(frame, source, w, h, art)
-                        // Use the actual projective center, not the trapezoid's
-                        // axis-aligned bounding-box center.
-                        val center = logo.subQuad(Rect(.5f, .5f, .5f, .5f)).topLeft
-                        val delta = (center.y - previousY) * direction
-                        assertTrue("vertical travel reversed at $ms", delta >= -.03f)
-                        val distance = kotlin.math.abs(endY - startY)
-                        assertTrue("vertical speed spike at $ms", delta <= distance * .021f + .03f)
-                        assertTrue("vertical acceleration spike at $ms",
-                            kotlin.math.abs(delta - previousDelta) <= distance * .002f + .03f)
-                        previousY = center.y
-                        previousDelta = delta
+                    for (offset in listOf(-20f, 0f, 20f)) {
+                        val art = Rect(60f, 60f + offset, 140f, 140f + offset)
+                        for (ms in 0..WindowsLaunchMotion.DurationMillis step 10) {
+                            val time = ms.toFloat() / WindowsLaunchMotion.DurationMillis
+                            for (motion in listOf(time, WindowsLaunchMotion.progressForRotation(time))) {
+                                val frame = WindowsLaunchMotion.frame(motion, source, w, h,
+                                    travelProgress = time)
+                                val logo = WindowsLaunchMotion.continuousLogoQuad(frame, source, w, h, art)
+                                val actual = logo.subQuad(Rect(.5f, .5f, .5f, .5f)).topLeft
+                                val ramp = (time / .2f).coerceIn(0f, 1f)
+                                val v = .5f + offset / source.height *
+                                    (1f - ramp * ramp * (3f - 2f * ramp))
+                                val expected = frame.quad.subQuad(Rect(.5f, v, .5f, v)).topLeft
+                                assertEquals("logo left card center at $ms ms", expected.y, actual.y, .025f)
+                                assertEquals("logo moved horizontally off card center at $ms ms", expected.x, actual.x, .025f)
+                                val planeCenter = frame.quad.subQuad(Rect(.5f, .5f, .5f, .5f)).topLeft
+                                val expectedY = source.center.y + (h * .5f - source.center.y) *
+                                    WindowsLaunchMotion.logoTravelFraction(time)
+                                assertEquals("card vertical travel changed with turn speed", expectedY, planeCenter.y, .025f)
+                            }
+                        }
                     }
-                    assertEquals(endY, previousY, .02f)
                 }
             }
         }
     }
 
     @Test
-    fun `logo moves at constant speed across the face switch`() {
+    fun `card moves at constant speed through middle of the timeline`() {
         val duration = WindowsLaunchMotion.DurationMillis.toFloat()
         val step = 10f / duration
         val speed = step / .75f

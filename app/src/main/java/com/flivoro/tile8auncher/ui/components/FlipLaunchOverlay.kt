@@ -247,7 +247,8 @@ fun FlipLaunchOverlay(
                         modern -> 1f - cbrt(1f - state.timing.transform(time))
                         else -> WindowsLaunchMotion.progressForRotation(state.timing.transform(time))
                     }
-                    WindowsLaunchMotion.frame(motionProgress, source, width, height, modern)
+                    WindowsLaunchMotion.frame(motionProgress, source, width, height, modern,
+                        travelProgress = time)
                 }
             }
         }
