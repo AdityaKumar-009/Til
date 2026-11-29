@@ -3729,13 +3729,13 @@ internal fun PhoneLaunchSourceFace(
         // Hiding template logos prevents a second, misaligned glyph from
         // fading across the persistent centered icon at the midpoint.
         logoModifier = if (detailsOnly) Modifier.graphicsLayer { alpha = 0f }
-        else if (nativeGlyph == "wp81_phone") Modifier.graphicsLayer {
+        else (if (nativeGlyph == "wp81_phone") Modifier.graphicsLayer {
             translationX = -.19f * density
             translationY = 5.41f * density
         } else if (classicScale != 1f) Modifier.graphicsLayer {
             scaleX = classicScale
             scaleY = classicScale
-        } else Modifier,
+        } else Modifier).then(com.flivoro.tile8auncher.ui.components.LocalDesktopFlipLogoCapture.current),
         backgroundContent = {
             if (!foregroundOnly) {
             // Draw this above the solid base initially; both are transformed

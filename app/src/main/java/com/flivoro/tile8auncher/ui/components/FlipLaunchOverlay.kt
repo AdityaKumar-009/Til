@@ -22,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,11 +33,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -58,6 +62,19 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.min
 import kotlin.math.cbrt
 import kotlin.math.roundToInt
+
+/** Optional capture modifier for the actual source icon in a borrowed phone face.
+ * Its own scale/tint/glyph are retained; Story and native phone paths do not use it. */
+internal val LocalDesktopFlipLogoCapture = staticCompositionLocalOf { Modifier }
+
+private fun sourceLogoBounds(coordinates: LayoutCoordinates, origin: Offset): Rect {
+    val w = coordinates.size.width.toFloat()
+    val h = coordinates.size.height.toFloat()
+    val corners = listOf(Offset.Zero, Offset(w, 0f), Offset(w, h), Offset(0f, h))
+        .map { coordinates.localToWindow(it) - origin }
+    return Rect(corners.minOf { it.x }, corners.minOf { it.y },
+        corners.maxOf { it.x }, corners.maxOf { it.y })
+}
 
 /** A single rotating plane, viewed from the center of the launcher window. */
 @Composable
@@ -183,9 +200,28 @@ fun FlipLaunchOverlay(
         val backPoints = remember { FloatArray(8) }
         val logoPoints = remember { FloatArray(8) }
         var sourceLogo by remember(state.sourceTile?.id, state.sourceBounds) { mutableStateOf<Rect?>(null) }
-        val sharedLogo = sourceFace == null && !allApps &&
-            destinationContent == null && tile.tileType !in listOf(
-            TileType.CLOCK, TileType.CALENDAR, TileType.DESKTOP)
+        val sharedLogo = !modern && !allApps && destinationContent == null &&
+            tile.tileType !in listOf(TileType.CLOCK, TileType.CALENDAR, TileType.DESKTOP,
+                TileType.MONEY, TileType.WEATHER, TileType.BATTERY)
+        val capturedLogo = rememberGraphicsLayer()
+        var logoRecorded by remember(tile.id, state.sourceBounds) { mutableStateOf(false) }
+        val captureModifier = if (sharedLogo) Modifier
+            .onGloballyPositioned { coordinates ->
+                val measured = sourceLogoBounds(coordinates, windowOrigin)
+                if (measured.width > 0f && measured.height > 0f) sourceLogo = measured
+            }
+            .drawWithContent {
+                if (sourceLogo == null) {
+                    drawContent()
+                } else {
+                    // Record the actual glyph or bitmap, without the tile's outer
+                    // projective canvas. Both faces reuse this one display list.
+                    if (!logoRecorded) {
+                        capturedLogo.record { this@drawWithContent.drawContent() }
+                        logoRecorded = true
+                    }
+                }
+            } else Modifier
         val frontRect = remember(source.width, source.height) {
             floatArrayOf(0f, 0f, source.width, 0f, source.width, source.height, 0f, source.height)
         }
@@ -238,8 +274,10 @@ fun FlipLaunchOverlay(
                 frame = ::frame, visible = { it.isFrontFace && !modern && !allApps },
                 onDrawn = { if (progress.value <= 0f) sourceFrameDrawn = true },
             )
-            CompositionLocalProvider(LocalTileWallpaperWindowProjection provides
-                { _, _ -> photoWindowProjection(frontRect) }) {
+            CompositionLocalProvider(
+                LocalTileWallpaperWindowProjection provides { _, _ -> photoWindowProjection(frontRect) },
+                LocalDesktopFlipLogoCapture provides captureModifier,
+            ) {
             if (sourceFace != null) {
                 sourceFace(physicalSource)
             } else {
@@ -261,11 +299,7 @@ fun FlipLaunchOverlay(
                             )
                         }
                     } else null,
-                    logoModifier = if (sharedLogo) Modifier
-                        .onGloballyPositioned {
-                            sourceLogo = it.boundsInWindow().translate(-windowOrigin)
-                        }
-                        .alpha(0f) else Modifier,
+                    logoModifier = captureModifier,
                 )
             }
             }
@@ -297,32 +331,39 @@ fun FlipLaunchOverlay(
                 }
                 if (destinationContent != null) {
                     destinationContent()
-                } else if (destinationIcon != null) {
+                } else if ((!sharedLogo || !logoRecorded) && destinationIcon != null) {
                     destinationIcon(Modifier.size(iconSize))
-                } else if (!sharedLogo) when {
+                } else if (!sharedLogo || !logoRecorded) when {
                     tile.iconGlyph.isNotEmpty() && tile.iconGlyph != "app" -> MetroIcon(tile.iconGlyph, color = Color.White, size = iconSize)
                     state.appIcon != null -> Image(state.appIcon, tile.title, Modifier.size(iconSize))
                     else -> MetroIcon("app", color = Color.White, size = iconSize)
                 }
             }
             if (sharedLogo) {
-                // This is the same drawable for the entire turn. Replacing two
-                // independently scaled face icons at the edge caused a size reset.
-                val logoSizePx = with(density) { iconSize.toPx() }
-                val logoRect = remember(logoSizePx) {
-                    floatArrayOf(0f, 0f, logoSizePx, 0f, logoSizePx, logoSizePx, 0f, logoSizePx)
-                }
-                Box(Modifier.size(iconSize)
-                    .projectedFace(logoMatrix, logoRect, logoPoints,
-                        frame = ::frame, visible = { sourceLogo != null },
-                        quad = { current -> WindowsLaunchMotion.logoQuad(current, source,
-                            width, height, sourceLogo ?: Rect.Zero, logoSizePx) })) {
-                    when {
-                        tile.iconGlyph.isNotEmpty() && tile.iconGlyph != "app" -> MetroIcon(tile.iconGlyph, color = Color.White, size = iconSize)
-                        state.appIcon != null -> Image(state.appIcon, tile.title, Modifier.fillMaxSize())
-                        else -> MetroIcon("app", color = Color.White, size = iconSize)
+                // A single captured icon, measured in the source face's local
+                // coordinates, is rendered above both material faces. Use the
+                // actual layer dimensions, not an independently sized splash.
+                Box(Modifier.fillMaxSize().drawWithContent {
+                    val artwork = sourceLogo
+                    if (!logoRecorded || artwork == null ||
+                        capturedLogo.size.width <= 0 || capturedLogo.size.height <= 0) return@drawWithContent
+                    val current = frame()
+                    val quad = WindowsLaunchMotion.continuousLogoQuad(
+                        current, source, width, height, artwork)
+                    if (quad.bounds.width <= .05f) return@drawWithContent
+                    val layerW = capturedLogo.size.width.toFloat()
+                    val layerH = capturedLogo.size.height.toFloat()
+                    val logoRect = floatArrayOf(0f, 0f, layerW, 0f, layerW, layerH, 0f, layerH)
+                    quad.writeTo(logoPoints)
+                    logoMatrix.reset()
+                    if (logoMatrix.setPolyToPoly(logoRect, 0, logoPoints, 0, 4)) {
+                        val native = drawContext.canvas.nativeCanvas
+                        val checkpoint = native.save()
+                        native.concat(logoMatrix)
+                        drawLayer(capturedLogo)
+                        native.restoreToCount(checkpoint)
                     }
-                }
+                })
             }
         }
     }

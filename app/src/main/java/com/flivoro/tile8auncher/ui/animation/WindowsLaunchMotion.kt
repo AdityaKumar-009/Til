@@ -63,6 +63,35 @@ internal object WindowsLaunchMotion {
             centerX + halfWidth, centerY + halfHeight))
     }
 
+    /**
+     * Keep a single visible icon on the rotating plane. Horizontal
+     * foreshortening is intentional; vertical size is a continuous,
+     * monotonic 1.0 -> 1.18 scale, independent of card expansion/perspective.
+     * This prevents a tall stretched front glyph collapsing into a tiny back glyph.
+     */
+    fun continuousLogoQuad(frame: LaunchFrame, source: Rect, width: Float, height: Float,
+                           artwork: Rect): Quad {
+        val scale = 1f + .18f * frame.expansion
+        val cardWidth = mix(source.width, width, frame.expansion)
+        val cardHeight = mix(source.height, height, frame.expansion)
+        val offsetX = (artwork.center.x - source.width * .5f) * (1f - frame.expansion)
+        val offsetY = (artwork.center.y - source.height * .5f) * (1f - frame.expansion)
+        val cx = .5f + offsetX / cardWidth * if (frame.isFrontFace) 1f else -1f
+        val cy = .5f + offsetY / cardHeight
+        val hw = artwork.width * scale / cardWidth * .5f
+        val hh = artwork.height * scale / cardHeight * .5f
+        val projected = frame.quad.subQuad(Rect(cx - hw, cy - hh, cx + hw, cy + hh))
+        val center = frame.quad.subQuad(Rect(cx, cy, cx, cy)).topLeft
+        val projectedHeight = ((projected.bottomLeft.y - projected.topLeft.y) +
+            (projected.bottomRight.y - projected.topRight.y)) * .5f
+        val correction = (artwork.height * scale / projectedHeight.coerceAtLeast(.0001f))
+        // Preserve horizontal perspective and the same physical center, but
+        // remove the card's independent scale from the icon's vertical growth.
+        fun corrected(point: Offset) = center + (point - center) * correction
+        return Quad(corrected(projected.topLeft), corrected(projected.topRight),
+            corrected(projected.bottomRight), corrected(projected.bottomLeft))
+    }
+
     fun sourceBounds(source: Rect, width: Float, height: Float): Rect {
         val valid = source.left.isFinite() && source.top.isFinite() &&
             source.right.isFinite() && source.bottom.isFinite() &&
