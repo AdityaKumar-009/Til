@@ -81,13 +81,23 @@ internal object WindowsLaunchMotion {
         val hw = artwork.width * scale / cardWidth * .5f
         val hh = artwork.height * scale / cardHeight * .5f
         val projected = frame.quad.subQuad(Rect(cx - hw, cy - hh, cx + hw, cy + hh))
-        val center = frame.quad.subQuad(Rect(cx, cy, cx, cy)).topLeft
+        val projectedCenter = frame.quad.subQuad(Rect(cx, cy, cx, cy)).topLeft
+        // The projected plane is intentionally fitted inside the viewport.
+        // Its vertical center can accelerate at the edge-on turn, especially
+        // for tiles near the top/bottom. Transport the logo's vertical center
+        // in screen space instead, independently of face winding and fitting.
+        // Quintic smootherstep is monotonic with continuous acceleration and
+        // zero endpoint velocity/acceleration; it has no midpoint knot.
+        val time = frame.timelineProgress
+        val yProgress = time * time * time * (time * (time * 6f - 15f) + 10f)
+        val startY = source.top + artwork.center.y
+        val center = Offset(projectedCenter.x, mix(startY, height * .5f, yProgress))
         val projectedHeight = ((projected.bottomLeft.y - projected.topLeft.y) +
             (projected.bottomRight.y - projected.topRight.y)) * .5f
         val correction = (artwork.height * scale / projectedHeight.coerceAtLeast(.0001f))
-        // Preserve horizontal perspective and the same physical center, but
-        // remove the card's independent scale from the icon's vertical growth.
-        fun corrected(point: Offset) = center + (point - center) * correction
+        // Preserve the perspective shape relative to its original projected
+        // center, then place it at the independently transported center.
+        fun corrected(point: Offset) = center + (point - projectedCenter) * correction
         return Quad(corrected(projected.topLeft), corrected(projected.topRight),
             corrected(projected.bottomRight), corrected(projected.bottomLeft))
     }
@@ -110,13 +120,13 @@ internal object WindowsLaunchMotion {
         require(width.isFinite() && height.isFinite() && width > 0f && height > 0f)
         val p = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
         val src = sourceBounds(source, width, height)
-        if (p == 0f) return LaunchFrame(Quad.of(src), true, 0f, 0f)
-        if (p == 1f) return LaunchFrame(Quad.of(Rect(0f, 0f, width, height)), false, 180f, 1f)
+        if (p == 0f) return LaunchFrame(Quad.of(src), true, 0f, 0f, p)
+        if (p == 1f) return LaunchFrame(Quad.of(Rect(0f, 0f, width, height)), false, 180f, 1f, p)
         if (modern) {
             val t = 1f - (1f - p) * (1f - p) * (1f - p)
             val rect = Rect(mix(src.left, 0f, t), mix(src.top, 0f, t),
                 mix(src.right, width, t), mix(src.bottom, height, t))
-            return LaunchFrame(Quad.of(rect), false, 0f, t)
+            return LaunchFrame(Quad.of(rect), false, 0f, t, p)
         }
 
         val ms = p * DurationMillis
@@ -151,7 +161,7 @@ internal object WindowsLaunchMotion {
         val nearestEdge = min(min(src.left, width - src.right),
             min(src.top, height - src.bottom)).coerceAtLeast(0f)
         val margin = min(nearestEdge, min(width, height) * .012f) * sin(PI.toFloat() * p)
-        return LaunchFrame(quad.contained(width, height, margin, center), front, angle, expansion)
+        return LaunchFrame(quad.contained(width, height, margin, center), front, angle, expansion, p)
     }
 
     private fun mix(a: Float, b: Float, t: Float) = a + (b - a) * t
@@ -162,6 +172,7 @@ internal data class LaunchFrame(
     val isFrontFace: Boolean,
     val rotationDegrees: Float,
     val expansion: Float,
+    val timelineProgress: Float = expansion,
 )
 
 /** Corners always ordered for an upright texture: TL, TR, BR, BL. */
