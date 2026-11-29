@@ -86,10 +86,9 @@ internal object WindowsLaunchMotion {
         // Its vertical center can accelerate at the edge-on turn, especially
         // for tiles near the top/bottom. Transport the logo's vertical center
         // in screen space instead, independently of face winding and fitting.
-        // Quintic smootherstep is monotonic with continuous acceleration and
-        // zero endpoint velocity/acceleration; it has no midpoint knot.
-        val time = frame.timelineProgress
-        val yProgress = time * time * time * (time * (time * 6f - 15f) + 10f)
+        // A constant-speed middle with smooth velocity ramps at the ends
+        // avoids the mid-flight acceleration of a full-duration ease-in-out.
+        val yProgress = logoTravelFraction(frame.timelineProgress)
         val startY = source.top + artwork.center.y
         val center = Offset(projectedCenter.x, mix(startY, height * .5f, yProgress))
         val projectedHeight = ((projected.bottomLeft.y - projected.topLeft.y) +
@@ -100,6 +99,22 @@ internal object WindowsLaunchMotion {
         fun corrected(point: Offset) = center + (point - projectedCenter) * correction
         return Quad(corrected(projected.topLeft), corrected(projected.topRight),
             corrected(projected.bottomRight), corrected(projected.bottomLeft))
+    }
+
+    /** Integrated smoothstep velocity: C2 joins, no change of speed at 50%. */
+    internal fun logoTravelFraction(progress: Float): Float {
+        val p = progress.coerceIn(0f, 1f)
+        val ramp = .25f
+        val normalization = 1f - ramp
+        fun start(t: Float): Float {
+            val u = t / ramp
+            return ramp * u * u * u * (1f - .5f * u) / normalization
+        }
+        return when {
+            p <= ramp -> start(p)
+            p >= 1f - ramp -> 1f - start(1f - p)
+            else -> (p - ramp * .5f) / normalization
+        }
     }
 
     fun sourceBounds(source: Rect, width: Float, height: Float): Rect {

@@ -128,7 +128,7 @@ class LaunchLogoMotionTest {
                         val delta = (center.y - previousY) * direction
                         assertTrue("vertical travel reversed at $ms", delta >= -.03f)
                         val distance = kotlin.math.abs(endY - startY)
-                        assertTrue("vertical speed spike at $ms", delta <= distance * .03f + .03f)
+                        assertTrue("vertical speed spike at $ms", delta <= distance * .021f + .03f)
                         assertTrue("vertical acceleration spike at $ms",
                             kotlin.math.abs(delta - previousDelta) <= distance * .002f + .03f)
                         previousY = center.y
@@ -138,6 +138,21 @@ class LaunchLogoMotionTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun `logo moves at constant speed across the face switch`() {
+        val duration = WindowsLaunchMotion.DurationMillis.toFloat()
+        val step = 10f / duration
+        val speed = step / .75f
+        for (ms in 170..470 step 10) {
+            val p = ms / duration
+            assertEquals(speed, WindowsLaunchMotion.logoTravelFraction(p + step) -
+                WindowsLaunchMotion.logoTravelFraction(p), .00001f)
+        }
+        assertEquals(0f, WindowsLaunchMotion.logoTravelFraction(0f), .00001f)
+        assertEquals(.5f, WindowsLaunchMotion.logoTravelFraction(.5f), .00001f)
+        assertEquals(1f, WindowsLaunchMotion.logoTravelFraction(1f), .00001f)
     }
 
     private fun averageHeight(quad: Quad): Float =
