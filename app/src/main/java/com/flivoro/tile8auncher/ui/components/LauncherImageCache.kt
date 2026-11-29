@@ -152,7 +152,13 @@ internal object LauncherImageCache {
                 "Selected file is not a readable image"
             }
             check(temp.renameTo(target)) { "Failed to store wallpaper" }
-            Uri.fromFile(target).toString()
+            val saved = Uri.fromFile(target).toString()
+            // Decode and cache the image before publishing the preference.
+            if (getOrDecode(app, saved, FULL_IMAGE_SIDE) == null) {
+                target.delete()
+                error("Selected image could not be decoded")
+            }
+            saved
         } finally {
             if (temp.exists()) temp.delete()
         }
@@ -164,8 +170,11 @@ internal object LauncherImageCache {
         maxSide: Int,
     ): Bitmap? = runCatching {
         val uri = Uri.parse(uriString)
+        fun openStream(): java.io.InputStream? =
+            if (uri.scheme == "file") uri.path?.let { File(it).inputStream() }
+            else context.contentResolver.openInputStream(uri)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { stream ->
+        openStream()?.use { stream ->
             BitmapFactory.decodeStream(stream, null, bounds)
         }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
@@ -178,7 +187,7 @@ internal object LauncherImageCache {
             inSampleSize = sample.coerceAtLeast(1)
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        context.contentResolver.openInputStream(uri)?.use { stream ->
+        openStream()?.use { stream ->
             BitmapFactory.decodeStream(stream, null, options)
         }
     }.getOrNull()

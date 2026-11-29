@@ -238,13 +238,12 @@ internal fun LauncherSettingsScreen(
                                 LauncherFeatureStore.setBackgroundStyle(context, mode, style)
                             }
                         }
-                    } else {
-                        SettingsToggleRow("Wallpaper movement", "Subtle movement when scrolling Start",
-                            parallax) { enabled ->
-                            parallax = enabled
-                            repository.setWallpaperParallaxEnabled(enabled)
-                            onWallpaperParallaxChanged?.invoke(enabled)
-                        }
+                    }
+                    SettingsToggleRow("Wallpaper movement", "Subtle movement when scrolling Start",
+                        parallax) { enabled ->
+                        parallax = enabled
+                        repository.setWallpaperParallaxEnabled(enabled)
+                        onWallpaperParallaxChanged?.invoke(enabled)
                     }
                     Spacer(Modifier.height(20.dp))
                     SettingsEyebrow("TILES & ICONS")

@@ -139,6 +139,7 @@ import com.flivoro.tile8auncher.ui.theme.WindowsColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -400,6 +401,7 @@ fun PhoneLauncherSurface(
     returningTileId: String? = null,
     preparedRecentApps: List<AppInfo>? = null,
     onSharedPinsChanged: ((List<String>) -> Unit)? = null,
+    onWallpaperScrollOffsetChanged: (Float) -> Unit = {},
 ) {
     var classicHomeTap by remember(mode) { mutableStateOf(0) }
     var classicHomeEntrance by remember(mode) { mutableStateOf(-1) }
@@ -531,6 +533,10 @@ fun PhoneLauncherSurface(
         mutableStateOf<Map<String, Int>>(emptyMap())
     }
     val startScroll = rememberScrollState()
+    val latestWallpaperScrollCallback by rememberUpdatedState(onWallpaperScrollOffsetChanged)
+    LaunchedEffect(startScroll) {
+        snapshotFlow { startScroll.value.toFloat() }.collect { latestWallpaperScrollCallback(it) }
+    }
     var surfaceBounds by remember(mode) { mutableStateOf(Rect.Zero) }
     var paneBounds by remember(mode) { mutableStateOf(Rect.Zero) }
     var appsListBounds by remember(mode) { mutableStateOf(Rect.Zero) }
@@ -1023,7 +1029,13 @@ fun PhoneLauncherSurface(
                 alpha = (if (exitUsesMobile) mobileWallpaperAlpha() else 1f) *
                     (1f - borrowedDesktopRetreat().coerceIn(0f, 1f))
             }) {
-                WindowsWallpaper(wallpaperStyle = wallpaperStyle, enabled = false, scrollOffsetPx = { 0f })
+                // Full-screen and tile-picture share the same scroll-driven plane.
+                com.flivoro.tile8auncher.ui.components.PhoneTilePicture(
+                    modifier = Modifier.fillMaxSize(),
+                    wallpaperStyle = wallpaperStyle,
+                    tileLeftPx = 0f, tileTopPx = 0f,
+                    gridWidthPx = 1f, gridHeightPx = 1f,
+                )
                 if (isTen) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .28f)))
             }
         }

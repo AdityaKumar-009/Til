@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +74,7 @@ fun PhoneTilePicture(
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
     val inheritedRedraw = LocalTileWallpaperRedraw.current
+    val wallpaperOffset = LocalTileWallpaperOffset.current
     val windowProjection = LocalTileWallpaperWindowProjection.current
     var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     // Observe layout changes as well as the draw-phase animation clocks.
@@ -98,7 +100,7 @@ fun PhoneTilePicture(
     val overlay = if (uri != null)
         StartPersonalization.customWallpaperOverlay.coerceIn(0f, .72f) else 0f
     val shader = remember(bitmap) {
-        bitmap?.let { BitmapShader(it, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) }
+        bitmap?.let { BitmapShader(it, Shader.TileMode.MIRROR, Shader.TileMode.MIRROR) }
     }
     val paint = remember { Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG) }
     val shade = remember { Paint() }
@@ -132,6 +134,7 @@ fun PhoneTilePicture(
         if (!stationaryWallpaperShaderMatrix(
                 shaderMatrix, localToWindow, bitmap.width, bitmap.height,
                 planeSize.width, planeSize.height, origin[0].toFloat(), origin[1].toFloat(),
+                parallaxOffset = wallpaperOffset(),
             )) return@Canvas
         shader.setLocalMatrix(shaderMatrix)
         paint.shader = shader
@@ -642,27 +645,33 @@ private fun rememberCustomWallpaperBitmap(uriString: String): Bitmap? {
     val initial = remember(context, uriString) {
         LauncherImageCache.peek(uriString)
     }
-    return produceState<Bitmap?>(initial, context, uriString) {
-        if (initial == null) {
-            withContext(Dispatchers.IO) {
-                LauncherImageCache.peekOrPreview(context, uriString)
-            }?.let { value = it }
-        }
-        withContext(Dispatchers.IO) {
-            LauncherImageCache.getOrDecode(context, uriString, maxSide = 2560)
-        }?.let { value = it }
-    }.value
+    // A producer restart does not reset produceState's remembered value.
+    return key(context, uriString) {
+        produceState<Bitmap?>(initial) {
+            if (initial == null) {
+                value = withContext(Dispatchers.IO) {
+                    LauncherImageCache.peekOrPreview(context, uriString)
+                }
+            }
+            val full = withContext(Dispatchers.IO) {
+                LauncherImageCache.getOrDecode(context, uriString, maxSide = 2560)
+            }
+            if (full != null) value = full
+        }.value
+    }
 }
 
 @Composable
 private fun rememberWallpaperBitmap(resourceId: Int): Bitmap? {
     val resources = LocalContext.current.resources
     val cachedBitmap = WallpaperBitmapCache.peek(resourceId)
-    return produceState<Bitmap?>(cachedBitmap, resources, resourceId) {
-        value = withContext(Dispatchers.IO) {
-            WallpaperBitmapCache.getOrDecode(resources, resourceId)
-        }
-    }.value
+    return key(resources, resourceId) {
+        produceState<Bitmap?>(cachedBitmap) {
+            value = withContext(Dispatchers.IO) {
+                WallpaperBitmapCache.getOrDecode(resources, resourceId)
+            }
+        }.value
+    }
 }
 
 /** Keeps decoded full-size wallpaper bitmaps bounded while avoiding decode on the UI thread. */

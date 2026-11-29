@@ -10,6 +10,16 @@ import androidx.compose.ui.graphics.Color
 import com.flivoro.tile8auncher.R
 import com.flivoro.tile8auncher.ui.theme.WindowsColors
 import kotlin.math.max
+import android.net.Uri
+import android.widget.Toast
+import com.flivoro.tile8auncher.features.LauncherFeatureStore
+import com.flivoro.tile8auncher.features.LauncherUiMode
+import com.flivoro.tile8auncher.features.PhoneBackgroundStyle
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.min
 
 /** Persistent accent color used by the All Apps icon containers. */
@@ -27,6 +37,8 @@ internal object StartPersonalization {
     private val accentState = mutableStateOf(Color(DEFAULT_ACCENT_ARGB))
     private val wallpaperAccentState = mutableStateOf(Color(DEFAULT_ACCENT_ARGB))
     private val customWallpaperUriState = mutableStateOf<String?>(null)
+    private val wallpaperImportScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var wallpaperSelectionGeneration = 0L
     private val customWallpaperOverlayState = mutableStateOf(0.24f)
 
     val accentColor: Color get() = accentState.value
@@ -78,8 +90,39 @@ internal object StartPersonalization {
     }
 
 
+    fun enablePictureIfHidden(context: Context, mode: LauncherUiMode) {
+        if (LauncherFeatureStore.backgroundStyle(context, mode) == PhoneBackgroundStyle.NO_WALLPAPER) {
+            LauncherFeatureStore.setBackgroundStyle(context, mode,
+                if (mode == LauncherUiMode.PHONE_8) PhoneBackgroundStyle.TILE_PICTURE
+                else PhoneBackgroundStyle.FULL_SCREEN)
+        }
+    }
+
+    // Survive disposal of Settings during a gallery round trip.
+    fun importCustomWallpaper(context: Context, sourceUri: Uri, mode: LauncherUiMode) {
+        ensureLoaded(context)
+        val app = context.applicationContext
+        val generation = ++wallpaperSelectionGeneration
+        wallpaperImportScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                LauncherImageCache.importWallpaper(app, sourceUri)
+            }
+            if (generation != wallpaperSelectionGeneration) {
+                saved?.let { LauncherImageCache.retireImportedWallpaper(app, it) }
+                return@launch
+            }
+            if (saved == null) {
+                Toast.makeText(app, "Couldn't open this image. Try another photo.", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            setCustomWallpaperUri(app, saved)
+            enablePictureIfHidden(app, mode)
+        }
+    }
+
     fun setCustomWallpaperUri(context: Context, uri: String?) {
         ensureLoaded(context)
+        wallpaperSelectionGeneration++
         val normalized = uri?.takeIf(String::isNotBlank)
         val previous = customWallpaperUriState.value
         customWallpaperUriState.value = normalized

@@ -1,6 +1,7 @@
 package com.flivoro.tile8auncher.ui.components
 
 import kotlin.math.max
+import androidx.compose.ui.geometry.Offset
 
 /**
  * Scroll-to-translation and crop math for Windows-style Start wallpaper layers.
@@ -14,6 +15,13 @@ internal object WallpaperParallax {
     const val RIBBON_RATE = 0.065f
     const val HIGHLIGHT_RATE = 0.11f
     const val IMAGE_RATE = 0.08f
+
+    // Phone scrolling is independent of Desktop's horizontal scroll world.
+    fun tilePlaneOffset(enabled: Boolean, scrollOffsetPx: Float, vertical: Boolean): Offset {
+        if (!enabled || !scrollOffsetPx.isFinite()) return Offset.Zero
+        return if (vertical) Offset(0f, -scrollOffsetPx * IMAGE_RATE)
+        else Offset(translationX(scrollOffsetPx, IMAGE_RATE), 0f)
+    }
 
     private const val FALLBACK_VIEWPORT_WIDTH_PX = 1080f
     private const val FALLBACK_MAX_TRAVEL = 0.20f

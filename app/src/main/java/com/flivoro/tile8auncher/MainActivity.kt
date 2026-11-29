@@ -97,6 +97,8 @@ import com.flivoro.tile8auncher.ui.components.FingerFollowingVerticalNavigation
 import com.flivoro.tile8auncher.ui.components.FlipLaunchOverlay
 import com.flivoro.tile8auncher.ui.components.LocalStoryLaunchScene
 import com.flivoro.tile8auncher.ui.components.LocalTileWallpaperRedraw
+import com.flivoro.tile8auncher.ui.components.LocalTileWallpaperOffset
+import com.flivoro.tile8auncher.ui.components.WallpaperParallax
 import com.flivoro.tile8auncher.ui.components.StoryLaunchScene
 import com.flivoro.tile8auncher.ui.phone.PhoneLaunchSourceFace
 import com.flivoro.tile8auncher.ui.phone.PhoneLaunchDestinationIcon
@@ -788,6 +790,10 @@ fun Tile8LauncherApp(
         mutableStateOf(appsRepository.getWallpaperParallaxEnabled())
     }
     var wallpaperStyle by remember { mutableIntStateOf(appsRepository.getWallpaperStyle()) }
+    var phoneWallpaperScrollPx by remember { mutableStateOf(0f) }
+    val context = LocalContext.current
+    val launcherModeRevision = LauncherFeatureRuntime.launcherModeRevision
+    val launcherMode = remember(launcherModeRevision) { LauncherFeatureStore.launcherUiMode(context) }
     val tiles = remember { mutableStateListOf<TileModel>().apply {
         addAll(appsRepository.cachedPinnedTiles.orEmpty())
     } }
@@ -811,6 +817,11 @@ fun Tile8LauncherApp(
     CompositionLocalProvider(
         LocalStoryLaunchScene provides storyScene,
         LocalTileWallpaperRedraw provides { flipProgress.value; drawerProgress.floatValue; Unit },
+        LocalTileWallpaperOffset provides {
+            val vertical = launcherMode != LauncherUiMode.DESKTOP
+            WallpaperParallax.tilePlaneOffset(wallpaperParallaxEnabled,
+                if (vertical) phoneWallpaperScrollPx else startWallpaperScrollPx, vertical)
+        },
     ) {
     var localStartEntranceRequest by remember { mutableIntStateOf(0) }
     var startEntranceKind by remember(entranceRequest, homeRequest) { mutableStateOf(entranceKind) }
@@ -821,7 +832,6 @@ fun Tile8LauncherApp(
     var searchFocusRequest by remember { mutableIntStateOf(0) }
     var typedSearchRequest by remember { mutableStateOf("") }
     var drawerResetRequest by remember { mutableIntStateOf(0) }
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var pendingDefaultTilePick by remember { mutableStateOf<PendingDefaultTilePick?>(null) }
 
@@ -1064,8 +1074,6 @@ fun Tile8LauncherApp(
 
     // Activity recreation reuses process memory. A cold process restores the small saved catalog
     // before validating packages or decoding icons; theme/settings changes never hide a ready HOME.
-    val launcherModeRevision = LauncherFeatureRuntime.launcherModeRevision
-    val launcherMode = remember(launcherModeRevision) { LauncherFeatureStore.launcherUiMode(context) }
     val iconsRevision = LauncherFeatureRuntime.iconsRevision
     val packageRevision = PackageCatalogUpdates.revision
     var categorizedApps by remember { mutableStateOf(appsRepository.peekCategorizedApps().orEmpty()) }
@@ -1342,6 +1350,7 @@ fun Tile8LauncherApp(
                         onOpenAppInfo = { onOpenAppInfo(it) },
                         onUninstallApp = { onUninstallApp(it) },
                         onVisiblePageChanged = onPhonePageChanged,
+                        onWallpaperScrollOffsetChanged = { phoneWallpaperScrollPx = it },
                         onSharedPinsChanged = { order ->
                             val updated = SharedStartWorkspace.tilesForPhoneOrder(context,
                                 launcherMode, order, tiles.toList(), categorizedApps.flatMap(AppSection::apps))

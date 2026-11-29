@@ -9,6 +9,9 @@ import kotlin.math.max
 /** Draw-phase state reads shared by source tiles and launch overlays. */
 internal val LocalTileWallpaperRedraw = staticCompositionLocalOf<() -> Unit> { {} }
 
+// One scroll-only offset shared by Start and launch overlays.
+internal val LocalTileWallpaperOffset = staticCompositionLocalOf<() -> Offset> { { Offset.Zero } }
+
 /** A native canvas-projected launch face supplies its exact absolute transform. */
 internal val LocalTileWallpaperWindowProjection =
     staticCompositionLocalOf<((Float, Float) -> Matrix?)?> { null }
@@ -69,6 +72,7 @@ internal fun stationaryWallpaperShaderMatrix(
     bitmapWidth: Int, bitmapHeight: Int,
     planeWidth: Float, planeHeight: Float,
     originX: Float = 0f, originY: Float = 0f,
+    parallaxOffset: Offset = Offset.Zero,
 ): Boolean {
     if (bitmapWidth <= 0 || bitmapHeight <= 0 || planeWidth <= 0f || planeHeight <= 0f) return false
     val windowToLocal = Matrix()
@@ -76,8 +80,10 @@ internal fun stationaryWallpaperShaderMatrix(
     val cover = max(planeWidth / bitmapWidth, planeHeight / bitmapHeight)
     val bitmapToWindow = Matrix().apply {
         setScale(cover, cover)
-        postTranslate(originX + (planeWidth - bitmapWidth * cover) * .5f,
-            originY + (planeHeight - bitmapHeight * cover) * .5f)
+        val x = WallpaperParallax.wrapTranslationX(parallaxOffset.x, bitmapWidth * cover * 2f)
+        val y = WallpaperParallax.wrapTranslationX(parallaxOffset.y, bitmapHeight * cover * 2f)
+        postTranslate(originX + (planeWidth - bitmapWidth * cover) * .5f + x,
+            originY + (planeHeight - bitmapHeight * cover) * .5f + y)
     }
     result.setConcat(windowToLocal, bitmapToWindow)
     return true
