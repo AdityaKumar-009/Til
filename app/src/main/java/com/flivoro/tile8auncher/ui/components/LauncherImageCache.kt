@@ -164,6 +164,34 @@ internal object LauncherImageCache {
         }
     }.getOrNull()
 
+    /** Export exactly the editor's viewport framing, including optional fit bars.
+     * The resulting bitmap already has the launcher aspect ratio. Both existing
+     * wallpaper compositors can display it without another center-crop. */
+    fun saveWallpaperCrop(context: Context, source: Bitmap, spec: WallpaperCropSpec, aspect: Float): String? =
+        runCatching {
+            val app = context.applicationContext
+            val directory = File(app.filesDir, "start_wallpapers")
+            check(directory.isDirectory || directory.mkdirs())
+            val target = File(directory, "start-${UUID.randomUUID()}.img")
+            val dimensions = wallpaperCropOutputSize(aspect, FULL_IMAGE_SIDE)
+            val output = Bitmap.createBitmap(dimensions.first, dimensions.second, Bitmap.Config.ARGB_8888)
+            try {
+                paintWallpaperCrop(android.graphics.Canvas(output), source, spec,
+                    output.width.toFloat(), output.height.toFloat())
+                FileOutputStream(target).use {
+                    check(output.compress(Bitmap.CompressFormat.PNG, 100, it))
+                }
+                val saved = Uri.fromFile(target).toString()
+                check(getOrDecode(app, saved, FULL_IMAGE_SIDE) != null)
+                saved
+            } catch (e: Exception) {
+                target.delete()
+                throw e
+            } finally {
+                output.recycle()
+            }
+        }.getOrNull()
+
     private fun decodeContentUri(
         context: Context,
         uriString: String,

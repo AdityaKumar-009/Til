@@ -103,6 +103,7 @@ import com.flivoro.tile8auncher.ui.components.StoryLaunchScene
 import com.flivoro.tile8auncher.ui.phone.PhoneLaunchSourceFace
 import com.flivoro.tile8auncher.ui.phone.PhoneLaunchDestinationIcon
 import com.flivoro.tile8auncher.ui.components.StartPersonalization
+import com.flivoro.tile8auncher.ui.components.WallpaperCropEditor
 import com.flivoro.tile8auncher.ui.components.WindowsAppView
 import com.flivoro.tile8auncher.ui.components.cachedAllAppsIconForCurrentStyle
 import com.flivoro.tile8auncher.ui.components.cachedAppIconForCurrentStyle
@@ -365,6 +366,8 @@ class MainActivity : ComponentActivity() {
                     onUninstallApp = { packageName -> uninstallApp(packageName) },
                     onPhonePageChanged = { phoneAllAppsVisible = it },
                 )
+                // Activity-owned editor survives Settings/launch surface replacement.
+                WallpaperCropEditor()
             }
         }
     }

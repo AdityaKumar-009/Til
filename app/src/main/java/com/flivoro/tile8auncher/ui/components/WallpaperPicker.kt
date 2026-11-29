@@ -89,7 +89,7 @@ internal fun WallpaperPicker(
         ActivityResultContracts.GetContent(),
     ) { uri ->
         if (uri != null) {
-            StartPersonalization.importCustomWallpaper(
+            StartPersonalization.prepareWallpaperCrop(
                 context, uri, LauncherFeatureStore.launcherUiMode(context))
         }
     }
@@ -117,7 +117,7 @@ internal fun WallpaperPicker(
     Text("Start background", color = Color(0xFF5133AB), fontSize = 20.sp)
     Spacer(Modifier.height(6.dp))
     Text(
-        "Choose a Windows background below or use your own picture. A dark overlay can improve tile contrast.",
+        "Choose a Windows background or select your own picture, adjust its crop, then apply it.",
         color = Color(0xFF666666),
         fontSize = 12.sp,
         lineHeight = 16.sp,
