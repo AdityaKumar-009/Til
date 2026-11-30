@@ -1090,7 +1090,8 @@ fun PhoneLauncherSurface(
                 ) {
                     Column(Modifier.fillMaxSize().elasticVerticalScroll(
                         classicPhonePhysics = isClassicPhone,
-                        maxOverscroll = if (isClassicPhone) (187.5f * classicUnit).dp else 96.dp,
+                        maxOverscroll = if (isClassicPhone) (187.5f * classicUnit).dp else 112.dp,
+                        enabled = interactionEnabled && !isLaunching,
                     )
                         .verticalScroll(startScroll, enabled = interactionEnabled && !isLaunching)) {
                         Spacer(Modifier.height(if (isTen) 8.dp else 25.dp))
@@ -1651,7 +1652,9 @@ fun PhoneLauncherSurface(
                             }
                             .elasticVerticalScroll(
                                 classicPhonePhysics = isClassicPhone,
-                                maxOverscroll = if (isClassicPhone) (187.5f * classicUnit).dp else 96.dp,
+                                maxOverscroll = if (isClassicPhone) (187.5f * classicUnit).dp else 112.dp,
+                                enabled = interactionEnabled && !isLaunching &&
+                                    !(isClassicPhone && editing?.startsWith("app:") == true),
                                 onTopPullRelease = if (isClassicPhone && !phone8SearchVisible) {
                                     {
                                         phone8SearchVisible = true
@@ -2213,7 +2216,8 @@ fun PhoneLauncherSurface(
         if (actionCenterOpen) {
             var quickActionsExpanded by remember(mode) { mutableStateOf(false) }
             Column(Modifier.fillMaxSize().statusBarsPadding()
-                .background(Color.Black).verticalScroll(rememberScrollState())
+                .background(Color.Black).elasticVerticalScroll()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp, vertical = 10.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically) {

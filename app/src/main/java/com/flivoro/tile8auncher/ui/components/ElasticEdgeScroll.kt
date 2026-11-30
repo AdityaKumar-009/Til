@@ -100,7 +100,7 @@ internal fun Modifier.elasticEdgeScroll(
     val latestConsumed by rememberUpdatedState(onContentConsumed)
     val animation = remember { Animatable(0f) }
     fun cap(): Float = min(maxPx, if (state.viewport > 0f)
-        state.viewport * if (classicPhone) .36f else .24f else maxPx).coerceAtLeast(1f)
+        state.viewport * (if (classicPhone) .36f else .24f) else maxPx).coerceAtLeast(1f)
     fun offset(): Float = ElasticEdgePhysics.display(state.raw, cap(), factor)
     fun axis(value: Offset): Float = if (horizontal) value.x else value.y
     fun axis(value: Velocity): Float = if (horizontal) value.x else value.y
@@ -154,7 +154,10 @@ internal fun Modifier.elasticEdgeScroll(
                     return Offset.Zero
                 }
                 state.interrupt()
-                state.raw += amount
+                // Once visually saturated, further drag must not add a huge
+                // invisible spring displacement or a long dead zone on reversal.
+                val limit = cap() * 5f / factor
+                state.raw = (state.raw + amount).coerceIn(-limit, limit)
                 state.pulledByTouch = true
                 return delta(amount)
             }

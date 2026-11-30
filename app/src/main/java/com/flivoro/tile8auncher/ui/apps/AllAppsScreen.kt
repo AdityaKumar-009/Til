@@ -115,6 +115,7 @@ import com.flivoro.tile8auncher.ui.animation.LaunchOrigin
 import com.flivoro.tile8auncher.ui.components.StartPersonalization
 import com.flivoro.tile8auncher.ui.components.highlightedAppLabel
 import com.flivoro.tile8auncher.ui.components.elasticHorizontalScroll
+import com.flivoro.tile8auncher.ui.components.elasticVerticalScroll
 import com.flivoro.tile8auncher.ui.components.preloadAllAppsIcons
 import com.flivoro.tile8auncher.ui.components.rememberAllAppsIcon
 import com.flivoro.tile8auncher.ui.theme.WindowsColors
@@ -745,7 +746,7 @@ private fun UniversalSearchPanel(
     useAppAccentColors: Boolean,
 ) {
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().elasticVerticalScroll(),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         if (matchingApps.isNotEmpty()) {
