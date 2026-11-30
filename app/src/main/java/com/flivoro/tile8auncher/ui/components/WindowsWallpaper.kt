@@ -76,6 +76,7 @@ fun PhoneTilePicture(
     val inheritedRedraw = LocalTileWallpaperRedraw.current
     val wallpaperOffset = LocalTileWallpaperOffset.current
     val windowProjection = LocalTileWallpaperWindowProjection.current
+    val pageSpace = LocalTileWallpaperPageSpace.current
     var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     // Observe layout changes as well as the draw-phase animation clocks.
     var placedCorners by remember { mutableStateOf<List<Offset>>(emptyList()) }
@@ -121,7 +122,8 @@ fun PhoneTilePicture(
         val localToWindow = if (windowProjection != null) {
             windowProjection(size.width, size.height) ?: return@Canvas
         } else {
-            val actual = wallpaperWindowMatrix(measured) ?: return@Canvas
+            val actual = (if (pageSpace != null) pageSpace.matrix(measured)
+                else wallpaperWindowMatrix(measured)) ?: return@Canvas
             inverseTileProjection?.invoke(size.width, size.height)?.let { inverse ->
                 val forward = Matrix()
                 if (!inverse.invert(forward)) return@Canvas

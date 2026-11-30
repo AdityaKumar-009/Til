@@ -59,6 +59,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import com.flivoro.tile8auncher.ui.components.LocalTileWallpaperRedraw
+import com.flivoro.tile8auncher.ui.components.LocalTileWallpaperPageSpace
+import com.flivoro.tile8auncher.ui.components.TileWallpaperPageSpace
 import com.flivoro.tile8auncher.ui.components.LocalStoryLaunchScene
 import com.flivoro.tile8auncher.ui.components.storyLaunchActor
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -90,6 +92,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
@@ -108,7 +111,6 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.edit
@@ -156,6 +158,14 @@ import kotlin.math.sin
 internal data class PhoneTileSlot(val column: Int, val row: Int, val columns: Int, val rows: Int)
 
 private const val MOSAIC_SETTINGS_ID = "mosaic.launcher.settings"
+
+/** Normal layout placement, rather than offset { }'s implicit graphics layer.
+ * The same integer placement drives the page-space photo projection. */
+internal fun Modifier.panoramaPagePlacement(x: () -> Int): Modifier =
+    layout { measurable, constraints ->
+        val placeable = measurable.measure(constraints)
+        layout(placeable.width, placeable.height) { placeable.place(x(), 0) }
+    }
 
 // Preview/instrumentation can inspect an exact motion timestamp independently
 // of a device's vsync interval. Production always uses the display clock.
@@ -1081,6 +1091,10 @@ fun PhoneLauncherSurface(
                     paneBounds.width.roundToInt() + startPageX()
             }
             val inheritedPhotoRedraw = LocalTileWallpaperRedraw.current
+            val pageOrigin = rememberUpdatedState<() -> Offset> {
+                Offset(paneBounds.left + startPageX(), paneBounds.top)
+            }
+            val photoPageSpace = remember { TileWallpaperPageSpace { pageOrigin.value() } }
             Box(
                 Modifier.weight(1f).fillMaxWidth().clipToBounds()
                     .onGloballyPositioned { paneBounds = it.boundsInWindow() }
@@ -1089,9 +1103,8 @@ fun PhoneLauncherSurface(
                 // Start is in front of the right-hand page during Disco's Home entrance.
                 Box(
                     Modifier.fillMaxSize().zIndex(1f)
-                        .then(if (effectiveTilePictureMode) Modifier.offset {
-                            IntOffset(startPageX(), 0)
-                        } else Modifier)
+                        .then(if (effectiveTilePictureMode) Modifier.panoramaPagePlacement(::startPageX)
+                            else Modifier)
                         .graphicsLayer {
                         translationX = if (effectiveTilePictureMode) 0f
                             else -paneBounds.width * panoramaProgress()
@@ -1107,14 +1120,21 @@ fun PhoneLauncherSurface(
                         scaleY = if (effectiveTilePictureMode) 1f else 1f - .12f * retreat
                     },
                 ) {
-                    CompositionLocalProvider(LocalTileWallpaperRedraw provides {
-                        inheritedPhotoRedraw()
-                        panoramaProgress()
-                        startScroll.value
-                        startMotionMillis()
-                        borrowedDesktopRetreat()
-                        Unit
+                    Box(Modifier.fillMaxSize().onGloballyPositioned {
+                        photoPageSpace.coordinates = it
                     }) {
+                    CompositionLocalProvider(
+                        LocalTileWallpaperPageSpace provides
+                            photoPageSpace.takeIf { effectiveTilePictureMode },
+                        LocalTileWallpaperRedraw provides {
+                            inheritedPhotoRedraw()
+                            panoramaProgress()
+                            startScroll.value
+                            startMotionMillis()
+                            borrowedDesktopRetreat()
+                            Unit
+                        },
+                    ) {
                     Column(Modifier.fillMaxSize().elasticVerticalScroll(
                         scrollState = startScroll,
                         classicPhonePhysics = isClassicPhone,
@@ -1356,11 +1376,11 @@ fun PhoneLauncherSurface(
                     }
                 }
                 }
+                }
                 Box(
                     Modifier.fillMaxSize().zIndex(0f)
-                        .then(if (effectiveTilePictureMode) Modifier.offset {
-                            IntOffset(appsPageX(), 0)
-                        } else Modifier)
+                        .then(if (effectiveTilePictureMode) Modifier.panoramaPagePlacement(::appsPageX)
+                            else Modifier)
                         .graphicsLayer {
                         clip = isTen
                         // During Disco's forward Home entry, render the All Apps

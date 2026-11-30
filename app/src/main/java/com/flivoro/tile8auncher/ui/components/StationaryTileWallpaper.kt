@@ -16,6 +16,30 @@ internal val LocalTileWallpaperOffset = staticCompositionLocalOf<() -> Offset> {
 internal val LocalTileWallpaperWindowProjection =
     staticCompositionLocalOf<((Float, Float) -> Matrix?)?> { null }
 
+/**
+ * A moving panorama page has an authoritative placement in viewport pixels.
+ * Resolve each tile relative to that page, then add the exact placement used
+ * by the page. Do not depend on GPU-layer localToWindow reporting its latest
+ * translation (it can be one render frame behind, or omit the layer entirely).
+ */
+internal class TileWallpaperPageSpace(
+    val originInWindow: () -> Offset,
+) {
+    var coordinates: LayoutCoordinates? = null
+
+    fun matrix(tile: LayoutCoordinates): Matrix? {
+        val page = coordinates?.takeIf { it.isAttached } ?: return null
+        if (!tile.isAttached) return null
+        val origin = originInWindow()
+        return wallpaperCoordinateMatrix(tile) { point ->
+            page.localPositionOf(tile, point) + origin
+        }
+    }
+}
+
+internal val LocalTileWallpaperPageSpace =
+    staticCompositionLocalOf<TileWallpaperPageSpace?> { null }
+
 internal class TileWallpaperRedraw {
     var frame: (() -> Unit)? = null
 }
@@ -31,11 +55,17 @@ internal fun wallpaperWindowCorners(coordinates: LayoutCoordinates): List<Offset
         ?: emptyList()
 }
 
-internal fun wallpaperWindowMatrix(coordinates: LayoutCoordinates): Matrix? {
-    val corners = wallpaperWindowCorners(coordinates)
-    if (corners.size != 4) return null
+internal fun wallpaperWindowMatrix(coordinates: LayoutCoordinates): Matrix? =
+    wallpaperCoordinateMatrix(coordinates, coordinates::localToWindow)
+
+private fun wallpaperCoordinateMatrix(coordinates: LayoutCoordinates,
+                                      map: (Offset) -> Offset): Matrix? {
+    if (!coordinates.isAttached) return null
     val w = coordinates.size.width.toFloat()
     val h = coordinates.size.height.toFloat()
+    if (w <= 0f || h <= 0f) return null
+    val corners = listOf(Offset.Zero, Offset(w, 0f), Offset(w, h), Offset(0f, h)).map(map)
+    if (corners.any { !it.x.isFinite() || !it.y.isFinite() }) return null
     val from = floatArrayOf(0f, 0f, w, 0f, w, h, 0f, h)
     val to = FloatArray(8) { index ->
         val corner = corners[index / 2]
