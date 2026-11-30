@@ -5,13 +5,18 @@ import android.graphics.Matrix
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -22,6 +27,8 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
+import com.flivoro.tile8auncher.ui.components.LocalTileWallpaperRedraw
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.flivoro.tile8auncher.ui.components.LauncherImageCache
@@ -198,6 +205,83 @@ class StationaryTileWallpaperRenderTest {
                 LauncherFeatureStore.setBackgroundStyle(context, mode, previousStyle)
             }
             fixtures.forEach { it.delete() }
+        }
+    }
+
+    @Test fun horizontalPanoramaKeepsPhotoInsideMovingTileAndFixedInWindow() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        StartPersonalization.ensureLoaded(context)
+        val previousUri = StartPersonalization.customWallpaperUri
+        val fixture = File.createTempFile("panorama-photo-", ".png", context.cacheDir)
+        val bitmap = Bitmap.createBitmap(128, 256, Bitmap.Config.ARGB_8888)
+        for (y in 0 until bitmap.height) for (x in 0 until bitmap.width) {
+            bitmap.setPixel(x, y, android.graphics.Color.rgb(
+                60 + (x * 4 + y) % 180, 60 + (x + y * 3) % 180, 60 + (x * 3 + y * 2) % 180))
+        }
+        fixture.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap.recycle()
+        val uri = Uri.fromFile(fixture).toString()
+        val position = mutableFloatStateOf(0f)
+        val reference = mutableStateOf(true)
+        try {
+            assertNotNull(LauncherImageCache.getOrDecode(context, uri))
+            StartPersonalization.setCustomWallpaperUri(context, uri)
+            compose.setContent {
+                BoxWithConstraints(Modifier.fillMaxSize().clipToBounds().background(Color.Black)) {
+                    val viewportWidth = constraints.maxWidth
+                    val width = maxWidth
+                    val height = maxHeight
+                    if (reference.value) {
+                        PhoneTilePicture(Modifier.fillMaxSize(), 0, 0f, 0f, 1f, 1f)
+                    } else {
+                        // Same placement-phase translation and draw-phase
+                        // invalidation used by the phone Start panorama.
+                        Box(Modifier.fillMaxSize().offset {
+                            IntOffset((-viewportWidth * position.floatValue).roundToInt(), 0)
+                        }.clipToBounds()) {
+                            CompositionLocalProvider(LocalTileWallpaperRedraw provides {
+                                position.floatValue; Unit
+                            }) {
+                                Box(Modifier.offset(x = width * .35f, y = height * .25f)
+                                    .size(width * .5f, height * .35f)
+                                    .testTag("panorama-photo-mask")) {
+                                    PhoneTilePicture(Modifier.fillMaxSize(), 0, 0f, 0f, 1f, 1f)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            compose.waitForIdle()
+            val baseline = compose.onRoot().captureToImage().asAndroidBitmap()
+            compose.runOnIdle { reference.value = false }
+            for (fraction in listOf(0f, .1f, .25f, .45f, .6f, 1f, .45f, .1f, 0f)) {
+                compose.runOnIdle { position.floatValue = fraction }
+                compose.waitForIdle()
+                val frame = compose.onRoot().captureToImage().asAndroidBitmap()
+                val y = (frame.height * .42f).roundToInt()
+                // Samples well outside the moving tile must remain black.
+                assertEquals("photo escaped into All Apps at $fraction",
+                    android.graphics.Color.BLACK, frame.getPixel((frame.width * .95f).roundToInt(), y))
+                if (fraction == 1f) {
+                    assertEquals(android.graphics.Color.BLACK, frame.getPixel(frame.width / 2, y))
+                    continue
+                }
+                val left = maxOf(0f, .35f - fraction)
+                val right = .85f - fraction
+                val x = (frame.width * (left + right) * .5f).roundToInt()
+                val expected = baseline.getPixel(x, y)
+                val actual = frame.getPixel(x, y)
+                val error = maxOf(
+                    abs(android.graphics.Color.red(expected) - android.graphics.Color.red(actual)),
+                    abs(android.graphics.Color.green(expected) - android.graphics.Color.green(actual)),
+                    abs(android.graphics.Color.blue(expected) - android.graphics.Color.blue(actual)),
+                )
+                assertTrue("photo shifted with panorama at $fraction (error $error)", error <= 12)
+            }
+        } finally {
+            compose.runOnIdle { StartPersonalization.setCustomWallpaperUri(context, previousUri) }
+            fixture.delete()
         }
     }
 
