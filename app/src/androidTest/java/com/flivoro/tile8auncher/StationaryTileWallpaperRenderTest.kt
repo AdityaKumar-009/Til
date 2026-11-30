@@ -13,6 +13,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.drawWithContent
@@ -27,7 +28,11 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import com.flivoro.tile8auncher.ui.components.TileWallpaperPageSpace
+import com.flivoro.tile8auncher.ui.components.LocalTileWallpaperPageSpace
+import com.flivoro.tile8auncher.ui.phone.panoramaPagePlacement
 import com.flivoro.tile8auncher.ui.components.LocalTileWallpaperRedraw
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -231,24 +236,40 @@ class StationaryTileWallpaperRenderTest {
                     val viewportWidth = constraints.maxWidth
                     val width = maxWidth
                     val height = maxHeight
+                    val viewportOrigin = remember { mutableStateOf(Offset.Zero) }
+                    val pageSpace = remember(viewportWidth) {
+                        TileWallpaperPageSpace {
+                            viewportOrigin.value + Offset(
+                                (-viewportWidth * position.floatValue).roundToInt().toFloat(), 0f)
+                        }
+                    }
+                    Box(Modifier.fillMaxSize().onGloballyPositioned {
+                        viewportOrigin.value = it.positionInWindow()
+                    }) {
                     if (reference.value) {
                         PhoneTilePicture(Modifier.fillMaxSize(), 0, 0f, 0f, 1f, 1f)
                     } else {
-                        // Same placement-phase translation and draw-phase
-                        // invalidation used by the phone Start panorama.
-                        Box(Modifier.fillMaxSize().offset {
-                            IntOffset((-viewportWidth * position.floatValue).roundToInt(), 0)
+                        // Exercise the actual placement and page-relative
+                        // projection used by both phone modes.
+                        Box(Modifier.fillMaxSize().panoramaPagePlacement {
+                            (-viewportWidth * position.floatValue).roundToInt()
                         }.clipToBounds()) {
-                            CompositionLocalProvider(LocalTileWallpaperRedraw provides {
-                                position.floatValue; Unit
+                            Box(Modifier.fillMaxSize().onGloballyPositioned {
+                                pageSpace.coordinates = it
                             }) {
+                            CompositionLocalProvider(
+                                LocalTileWallpaperPageSpace provides pageSpace,
+                                LocalTileWallpaperRedraw provides { position.floatValue; Unit },
+                            ) {
                                 Box(Modifier.offset(x = width * .35f, y = height * .25f)
                                     .size(width * .5f, height * .35f)
                                     .testTag("panorama-photo-mask")) {
                                     PhoneTilePicture(Modifier.fillMaxSize(), 0, 0f, 0f, 1f, 1f)
                                 }
                             }
+                            }
                         }
+                    }
                     }
                 }
             }
