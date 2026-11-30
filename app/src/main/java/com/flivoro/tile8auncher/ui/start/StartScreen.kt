@@ -1283,7 +1283,7 @@ fun StartScreen(
                     // Keep the detailed Start surface geometrically fixed while the semantic
                     // layer reuses its exact tile coordinates. This avoids a second independent
                     // scale/fade animation fighting the shared-position morph.
-                    .then(if (canScrollTiles) Modifier.elasticHorizontalScroll() else Modifier)
+                    .then(if (canScrollTiles) Modifier.elasticHorizontalScroll(listState) else Modifier)
                     .graphicsLayer {
                         alpha = if (semanticZoomActive) 0f else 1f
                     }

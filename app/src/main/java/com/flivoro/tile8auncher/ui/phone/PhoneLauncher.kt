@@ -1089,6 +1089,7 @@ fun PhoneLauncherSurface(
                     },
                 ) {
                     Column(Modifier.fillMaxSize().elasticVerticalScroll(
+                        scrollState = startScroll,
                         classicPhonePhysics = isClassicPhone,
                         maxOverscroll = if (isClassicPhone) (187.5f * classicUnit).dp else 112.dp,
                         enabled = interactionEnabled && !isLaunching,
@@ -1651,6 +1652,7 @@ fun PhoneLauncherSurface(
                                 )
                             }
                             .elasticVerticalScroll(
+                                scrollState = appsState,
                                 classicPhonePhysics = isClassicPhone,
                                 maxOverscroll = if (isClassicPhone) (187.5f * classicUnit).dp else 112.dp,
                                 enabled = interactionEnabled && !isLaunching &&
@@ -2215,9 +2217,10 @@ fun PhoneLauncherSurface(
 
         if (actionCenterOpen) {
             var quickActionsExpanded by remember(mode) { mutableStateOf(false) }
+            val actionCenterScroll = rememberScrollState()
             Column(Modifier.fillMaxSize().statusBarsPadding()
-                .background(Color.Black).elasticVerticalScroll()
-                .verticalScroll(rememberScrollState())
+                .background(Color.Black).elasticVerticalScroll(actionCenterScroll)
+                .verticalScroll(actionCenterScroll)
                 .padding(horizontal = 12.dp, vertical = 10.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically) {

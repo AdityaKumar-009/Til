@@ -2,6 +2,10 @@ package com.flivoro.tile8auncher.ui.components
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.ScrollableState
+import androidx.compose.ui.platform.LocalContext
+import com.flivoro.tile8auncher.features.LauncherFeatureRuntime
+import com.flivoro.tile8auncher.features.LauncherFeatureStore
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,6 +56,17 @@ internal object ElasticEdgePhysics {
     fun releaseVelocity(velocity: Float, cap: Float, resistance: Float): Float =
         if (velocity.isFinite()) velocity.coerceIn(-cap * 18f / resistance, cap * 18f / resistance) else 0f
 
+    fun atEdge(direction: Float, canScrollBackward: Boolean, canScrollForward: Boolean): Boolean =
+        direction.isFinite() && direction != 0f &&
+            (if (direction > 0f) !canScrollBackward else !canScrollForward)
+
+    fun impactVelocity(residual: Float, impactDirection: Float, intercepted: Float,
+                       canScrollBackward: Boolean, canScrollForward: Boolean): Float = when {
+        intercepted != 0f && atEdge(intercepted, canScrollBackward, canScrollForward) -> intercepted
+        residual * impactDirection > 0f && atEdge(residual, canScrollBackward, canScrollForward) -> residual
+        else -> 0f
+    }
+
     fun unwind(raw: Float, delta: Float): Float =
         if (raw * delta < 0f) delta.sign * min(abs(raw), abs(delta)) else 0f
 }
@@ -64,6 +79,8 @@ private class ElasticEdgeState {
     var raw by mutableFloatStateOf(0f)
     var viewport by mutableFloatStateOf(0f)
     var job: Job? = null
+    var edgeDirection by mutableFloatStateOf(0f)
+    var flingImpactDirection = 0f
     var interceptedVelocity = 0f
     var pulledByTouch = false
     var searchRequested = false
@@ -75,6 +92,8 @@ private class ElasticEdgeState {
         interrupt()
         raw = 0f
         interceptedVelocity = 0f
+        edgeDirection = 0f
+        flingImpactDirection = 0f
         pulledByTouch = false
         searchRequested = false
     }
@@ -82,6 +101,7 @@ private class ElasticEdgeState {
 
 @Composable
 internal fun Modifier.elasticEdgeScroll(
+    scrollState: ScrollableState,
     horizontal: Boolean,
     resistance: Float,
     maxOverscroll: Dp,
@@ -95,7 +115,11 @@ internal fun Modifier.elasticEdgeScroll(
     val factor = resistance.coerceIn(.05f, 1f)
     val state = remember(horizontal) { ElasticEdgeState() }
     val scope = rememberCoroutineScope()
-    val latestEnabled by rememberUpdatedState(enabled)
+    val context = LocalContext.current
+    val revision = LauncherFeatureRuntime.overscrollRevision
+    val preference = remember(context, revision) { LauncherFeatureStore.elasticOverscrollEnabled(context) }
+    val latestEnabled by rememberUpdatedState(enabled && preference)
+    val latestScrollState by rememberUpdatedState(scrollState)
     val latestSearch by rememberUpdatedState(onTopPullRelease)
     val latestConsumed by rememberUpdatedState(onContentConsumed)
     val animation = remember { Animatable(0f) }
@@ -107,7 +131,12 @@ internal fun Modifier.elasticEdgeScroll(
     fun delta(value: Float): Offset = if (horizontal) Offset(value, 0f) else Offset(0f, value)
     fun velocity(value: Float): Velocity = if (horizontal) Velocity(value, 0f) else Velocity(0f, value)
 
-    LaunchedEffect(enabled, horizontal, maxPx, factor) { if (!enabled) state.reset() }
+    fun atEdge(direction: Float): Boolean = ElasticEdgePhysics.atEdge(direction,
+        latestScrollState.canScrollBackward, latestScrollState.canScrollForward)
+
+    LaunchedEffect(enabled, preference, horizontal, maxPx, factor) {
+        if (!enabled || !preference) state.reset()
+    }
 
     fun release(speed: Float) {
         state.interrupt()
@@ -134,26 +163,37 @@ internal fun Modifier.elasticEdgeScroll(
                 val amount = axis(available)
                 if (!latestEnabled || source != NestedScrollSource.UserInput || amount == 0f)
                     return Offset.Zero
-                // Grabbing an ongoing spring keeps its current position.
+                // Moving into the list immediately belongs to normal scrolling.
+                // An old rebound must not absorb a swipe toward the other end.
+                if (!atEdge(amount) || (state.edgeDirection != 0f &&
+                        amount * state.edgeDirection < 0f)) {
+                    state.reset()
+                    return Offset.Zero
+                }
                 state.interrupt()
-                val used = ElasticEdgePhysics.unwind(state.raw, amount)
-                state.raw += used
-                if (abs(state.raw) < .05f) state.raw = 0f
-                return delta(used)
+                state.flingImpactDirection = 0f
+                if (state.raw * amount < 0f) state.raw = 0f
+                return Offset.Zero
             }
 
             override fun onPostScroll(consumed: Offset, available: Offset,
                                       source: NestedScrollSource): Offset {
-                if (!latestEnabled) return Offset.Zero
                 val moved = axis(consumed)
+                // Wallpaper parallax must still work with the bounce disabled.
                 if (moved != 0f) latestConsumed?.invoke(moved)
+                if (!latestEnabled) return Offset.Zero
+                if (moved != 0f && state.edgeDirection != 0f &&
+                    !atEdge(state.edgeDirection)) state.reset()
                 val amount = axis(available)
-                if (amount == 0f || source != NestedScrollSource.UserInput) {
-                    // Let the real fling stop at the edge. Its unconsumed velocity
-                    // arrives in onPostFling and becomes the spring's initial speed.
+                if (!amount.isFinite() || abs(amount) < .5f || !atEdge(amount)) return Offset.Zero
+                if (source != NestedScrollSource.UserInput) {
+                    // Only actual leftover travel at a real edge arms the
+                    // impact. A canceled interior fling cannot start a spring.
+                    state.flingImpactDirection = amount.sign
                     return Offset.Zero
                 }
                 state.interrupt()
+                state.edgeDirection = amount.sign
                 // Once visually saturated, further drag must not add a huge
                 // invisible spring displacement or a long dead zone on reversal.
                 val limit = cap() * 5f / factor
@@ -171,27 +211,38 @@ internal fun Modifier.elasticEdgeScroll(
                 // While stretched, the gesture belongs to the elastic coordinate.
                 // Transfer its actual release velocity instead of starting a second
                 // content fling that would move the list underneath the rebound.
-                state.interceptedVelocity = if (abs(state.raw) > .05f) speed else 0f
+                state.flingImpactDirection = if (atEdge(speed)) speed.sign else 0f
+                state.interceptedVelocity = if (abs(state.raw) > .05f &&
+                    state.edgeDirection * speed > 0f && atEdge(speed)) speed else 0f
+                if (state.interceptedVelocity == 0f && speed != 0f && !atEdge(speed)) state.reset()
                 return velocity(state.interceptedVelocity)
             }
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
                 if (!latestEnabled) return Velocity.Zero
                 val residual = axis(available)
-                val speed = if (state.interceptedVelocity != 0f) state.interceptedVelocity else residual
-                state.interceptedVelocity = 0f
+                val intercepted = state.interceptedVelocity
+                val impact = state.flingImpactDirection
                 val search = state.searchRequested
+                state.interceptedVelocity = 0f
+                state.flingImpactDirection = 0f
                 state.searchRequested = false
-                release(speed)
-                if (search) latestSearch?.invoke()
-                return velocity(residual)
+                val speed = ElasticEdgePhysics.impactVelocity(residual, impact, intercepted,
+                    latestScrollState.canScrollBackward, latestScrollState.canScrollForward)
+                val pulled = state.edgeDirection != 0f && atEdge(state.edgeDirection)
+                if (speed != 0f || pulled && abs(state.raw) > .05f) {
+                    if (speed != 0f) state.edgeDirection = speed.sign
+                    release(speed)
+                } else state.reset()
+                if (search && pulled) latestSearch?.invoke()
+                return if (speed != 0f && intercepted == 0f) velocity(residual) else Velocity.Zero
             }
         }
     }
     return this.onSizeChanged {
         state.viewport = (if (horizontal) it.width else it.height).toFloat()
     }.nestedScroll(connection).graphicsLayer {
-        val displacement = if (latestEnabled) offset() else 0f
+        val displacement = if (latestEnabled && atEdge(state.edgeDirection)) offset() else 0f
         val stretch = (abs(displacement) / cap()).coerceIn(0f, 1f)
         // Translate and gently deform together. The edge being pulled is the
         // pivot; the content relaxes with the same spring, not a second timer.

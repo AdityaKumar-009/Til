@@ -527,7 +527,7 @@ fun AllAppsScreen(
                             userScrollEnabled = !alphabetSemanticActive,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .then(if (alphabetSemanticActive) Modifier else Modifier.elasticHorizontalScroll())
+                                .then(if (alphabetSemanticActive) Modifier else Modifier.elasticHorizontalScroll(listState))
                                 .clipToBounds()
                                 .graphicsLayer {
                                     // One shared receding plane, matching Start's minus-button
@@ -745,8 +745,10 @@ private fun UniversalSearchPanel(
     appTileAccent: Color,
     useAppAccentColors: Boolean,
 ) {
+    val resultsScrollState = rememberLazyListState()
     LazyColumn(
-        modifier = Modifier.fillMaxSize().elasticVerticalScroll(),
+        state = resultsScrollState,
+        modifier = Modifier.fillMaxSize().elasticVerticalScroll(resultsScrollState),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         if (matchingApps.isNotEmpty()) {

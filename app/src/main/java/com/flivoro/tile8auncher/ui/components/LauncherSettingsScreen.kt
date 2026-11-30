@@ -105,6 +105,8 @@ internal fun LauncherSettingsScreen(
     var editingAllApps by rememberSaveable { mutableStateOf(false) }
     var wallpaperStyle by remember { mutableStateOf(repository.getWallpaperStyle()) }
     var parallax by remember { mutableStateOf(repository.getWallpaperParallaxEnabled()) }
+    val overscrollRevision = LauncherFeatureRuntime.overscrollRevision
+    val elasticOverscroll = remember(overscrollRevision) { LauncherFeatureStore.elasticOverscrollEnabled(context) }
     var startTiming by remember { mutableStateOf(repository.getLaunchTiming()) }
     var appsTiming by remember { mutableStateOf(repository.getLaunchTiming(allApps = true)) }
     var isDefault by remember { mutableStateOf(DefaultHomeApp.isSelected(context)) }
@@ -256,6 +258,8 @@ internal fun LauncherSettingsScreen(
                 }
                 SettingsPage.START -> {
                     SettingsEyebrow("START BEHAVIOR")
+                    SettingsToggleRow("Elastic overscroll", "Bounce only at scroll boundaries, across all launcher styles",
+                        elasticOverscroll) { LauncherFeatureStore.setElasticOverscrollEnabled(context, it) }
                     LauncherFeatureSettings(repository, LauncherSettingsSection.START)
                     Spacer(Modifier.height(18.dp))
                     SettingsEyebrow("APP-OPENING MOTION")

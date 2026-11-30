@@ -93,6 +93,10 @@ object LauncherFeatureRuntime {
         masterLaunchAnimationRevision++
     }
 
+    var overscrollRevision by mutableIntStateOf(0)
+        private set
+    fun notifyOverscrollChanged() { overscrollRevision++ }
+
     var pinnedTilesRevision by mutableIntStateOf(0)
         private set
     var iconsRevision by mutableIntStateOf(0)
@@ -136,6 +140,7 @@ object LauncherFeatureStore {
 
     private const val LAUNCHER_UI_MODE = "launcher_ui_mode"
     private const val MASTER_LAUNCH_ANIMATION = "master_app_launch_animation"
+    private const val ELASTIC_OVERSCROLL = "feature_elastic_overscroll"
     private const val PHONE_RENDER_PENDING = "phone_render_pending"
     private const val PHONE_RENDER_ATTEMPTED = "phone_render_attempted"
     private const val PHONE_RENDER_PROCESS_ID = "phone_render_process_id"
@@ -176,6 +181,14 @@ object LauncherFeatureStore {
     fun setMasterLaunchAnimation(context: Context, animation: MasterLaunchAnimation) {
         prefs(context).edit { putString(MASTER_LAUNCH_ANIMATION, animation.name) }
         LauncherFeatureRuntime.notifyMasterLaunchAnimationChanged()
+    }
+
+    fun elasticOverscrollEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(ELASTIC_OVERSCROLL, true)
+
+    fun setElasticOverscrollEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit { putBoolean(ELASTIC_OVERSCROLL, enabled) }
+        LauncherFeatureRuntime.notifyOverscrollChanged()
     }
 
     fun launcherUiMode(context: Context): LauncherUiMode {
