@@ -142,11 +142,14 @@ fun PhoneTilePicture(
             val native = canvas.nativeCanvas
             // Do not concat an inverse onto the canvas: that moves the clip
             // and can be lost across Android RenderNodes. Only the shader moves.
+            val checkpoint = native.save()
+            native.clipRect(0f, 0f, size.width, size.height)
             native.drawRect(0f, 0f, size.width, size.height, paint)
             if (overlay > 0f) {
                 shade.color = android.graphics.Color.argb((overlay * 255).toInt(), 0, 0, 0)
                 native.drawRect(0f, 0f, size.width, size.height, shade)
             }
+            native.restoreToCount(checkpoint)
         }
         paint.shader = null
     }

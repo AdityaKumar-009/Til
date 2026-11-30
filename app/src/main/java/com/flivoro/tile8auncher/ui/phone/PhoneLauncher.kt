@@ -57,6 +57,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import com.flivoro.tile8auncher.ui.components.LocalTileWallpaperRedraw
 import com.flivoro.tile8auncher.ui.components.LocalStoryLaunchScene
 import com.flivoro.tile8auncher.ui.components.storyLaunchActor
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -106,6 +108,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.edit
@@ -1065,8 +1068,19 @@ fun PhoneLauncherSurface(
             // Keep both pages mounted and move the panorama with one shared X translation.
             // The drag position is composed immediately; only release settles
             // with the pre-existing 260/270 ms curve. Both panes translate together.
-            val panoramaProgress = if (suppressReturnPaneTransition && isClassicPhone) 0f
+            // Both pages and the photo shader sample the same live position.
+            // In photo mode, placement (not a cached GPU translation) moves
+            // the pane, so the tile coordinates and mask advance together.
+            fun panoramaProgress(): Float = if (suppressReturnPaneTransition && isClassicPhone) 0f
                 else classicDragPosition ?: classicReleasePosition ?: classicPanorama.value
+            fun startPageX(): Int = (-paneBounds.width * panoramaProgress()).roundToInt()
+            fun appsPageX(): Int {
+                val homeTurnRunning = storyScene == null && classicForwardEntranceActive &&
+                    !showApps && motionClock.value < duration
+                return if (homeTurnRunning) 0 else
+                    paneBounds.width.roundToInt() + startPageX()
+            }
+            val inheritedPhotoRedraw = LocalTileWallpaperRedraw.current
             Box(
                 Modifier.weight(1f).fillMaxWidth().clipToBounds()
                     .onGloballyPositioned { paneBounds = it.boundsInWindow() }
@@ -1074,12 +1088,17 @@ fun PhoneLauncherSurface(
             ) {
                 // Start is in front of the right-hand page during Disco's Home entrance.
                 Box(
-                    Modifier.fillMaxSize().zIndex(1f).graphicsLayer {
-                        translationX = -paneBounds.width * panoramaProgress
-                        // Each W10M zoom belongs to its own panorama page. A
-                        // smaller returning Start tile must not extend past
-                        // that offscreen page into the visible All Apps pane.
-                        clip = isTen
+                    Modifier.fillMaxSize().zIndex(1f)
+                        .then(if (effectiveTilePictureMode) Modifier.offset {
+                            IntOffset(startPageX(), 0)
+                        } else Modifier)
+                        .graphicsLayer {
+                        translationX = if (effectiveTilePictureMode) 0f
+                            else -paneBounds.width * panoramaProgress()
+                        // Clip the wallpaper page at its own moving boundary.
+                        // Preserve classic off-page entrance choreography when
+                        // there is no horizontal swipe.
+                        clip = isTen || (effectiveTilePictureMode && panoramaProgress() > 0f)
                         val retreat = if (borrowedDesktopOrigin == LaunchOrigin.START)
                             borrowedDesktopRetreat().coerceIn(0f, 1f) else 0f
                         alpha = 1f - retreat
@@ -1088,6 +1107,14 @@ fun PhoneLauncherSurface(
                         scaleY = if (effectiveTilePictureMode) 1f else 1f - .12f * retreat
                     },
                 ) {
+                    CompositionLocalProvider(LocalTileWallpaperRedraw provides {
+                        inheritedPhotoRedraw()
+                        panoramaProgress()
+                        startScroll.value
+                        startMotionMillis()
+                        borrowedDesktopRetreat()
+                        Unit
+                    }) {
                     Column(Modifier.fillMaxSize().elasticVerticalScroll(
                         scrollState = startScroll,
                         classicPhonePhysics = isClassicPhone,
@@ -1328,8 +1355,13 @@ fun PhoneLauncherSurface(
                         }
                     }
                 }
+                }
                 Box(
-                    Modifier.fillMaxSize().zIndex(0f).graphicsLayer {
+                    Modifier.fillMaxSize().zIndex(0f)
+                        .then(if (effectiveTilePictureMode) Modifier.offset {
+                            IntOffset(appsPageX(), 0)
+                        } else Modifier)
+                        .graphicsLayer {
                         clip = isTen
                         // During Disco's forward Home entry, render the All Apps
                         // turn directly into viewport/world coordinates, not inside
@@ -1338,8 +1370,8 @@ fun PhoneLauncherSurface(
                         // both panes share the same panorama translation.
                         val homeTurnRunning = storyScene == null && classicForwardEntranceActive &&
                             !showApps && motionClock.value < duration
-                        translationX = if (homeTurnRunning) 0f
-                            else paneBounds.width * (1f - panoramaProgress)
+                        translationX = if (effectiveTilePictureMode || homeTurnRunning) 0f
+                            else paneBounds.width * (1f - panoramaProgress())
                         // Desktop's Start launch must leave this sibling page untouched.
                         val retreat = if (borrowedDesktopOrigin == LaunchOrigin.ALL_APPS)
                             borrowedDesktopRetreat().coerceIn(0f, 1f) else 0f
