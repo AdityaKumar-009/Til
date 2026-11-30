@@ -84,6 +84,7 @@ private class ElasticEdgeState {
     var interceptedVelocity = 0f
     var pulledByTouch = false
     var searchRequested = false
+    var searchPullRaw = 0f
     fun interrupt() {
         job?.cancel()
         job = null
@@ -96,6 +97,7 @@ private class ElasticEdgeState {
         flingImpactDirection = 0f
         pulledByTouch = false
         searchRequested = false
+        searchPullRaw = 0f
     }
 }
 
@@ -118,6 +120,7 @@ internal fun Modifier.elasticEdgeScroll(
     val context = LocalContext.current
     val revision = LauncherFeatureRuntime.overscrollRevision
     val preference = remember(context, revision) { LauncherFeatureStore.elasticOverscrollEnabled(context) }
+    val latestInteractionEnabled by rememberUpdatedState(enabled)
     val latestEnabled by rememberUpdatedState(enabled && preference)
     val latestScrollState by rememberUpdatedState(scrollState)
     val latestSearch by rememberUpdatedState(onTopPullRelease)
@@ -161,8 +164,10 @@ internal fun Modifier.elasticEdgeScroll(
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 val amount = axis(available)
-                if (!latestEnabled || source != NestedScrollSource.UserInput || amount == 0f)
+                if (!latestInteractionEnabled || source != NestedScrollSource.UserInput || amount == 0f)
                     return Offset.Zero
+                if (amount < 0f || !atEdge(amount)) state.searchPullRaw = 0f
+                if (!latestEnabled) return Offset.Zero
                 // Moving into the list immediately belongs to normal scrolling.
                 // An old rebound must not absorb a swipe toward the other end.
                 if (!atEdge(amount) || (state.edgeDirection != 0f &&
@@ -181,10 +186,17 @@ internal fun Modifier.elasticEdgeScroll(
                 val moved = axis(consumed)
                 // Wallpaper parallax must still work with the bounce disabled.
                 if (moved != 0f) latestConsumed?.invoke(moved)
+                if (!latestInteractionEnabled) return Offset.Zero
+                // Pull-to-search is an existing Lumia navigation gesture,
+                // not the optional visual bounce. Keep it available when off.
+                val amount = axis(available)
+                if (classicPhone && latestSearch != null && source == NestedScrollSource.UserInput &&
+                    amount > 0f && atEdge(amount)) {
+                    state.searchPullRaw = (state.searchPullRaw + amount).coerceAtMost(cap() * 5f / factor)
+                }
                 if (!latestEnabled) return Offset.Zero
                 if (moved != 0f && state.edgeDirection != 0f &&
                     !atEdge(state.edgeDirection)) state.reset()
-                val amount = axis(available)
                 if (!amount.isFinite() || abs(amount) < .5f || !atEdge(amount)) return Offset.Zero
                 if (source != NestedScrollSource.UserInput) {
                     // Only actual leftover travel at a real edge arms the
@@ -203,11 +215,13 @@ internal fun Modifier.elasticEdgeScroll(
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
-                if (!latestEnabled) return Velocity.Zero
+                if (!latestInteractionEnabled) return Velocity.Zero
                 val speed = axis(available)
-                state.searchRequested = classicPhone && state.pulledByTouch &&
-                    offset() >= cap() * .52f && latestSearch != null
+                state.searchRequested = classicPhone && atEdge(1f) && latestSearch != null &&
+                    ElasticEdgePhysics.display(state.searchPullRaw, cap(), factor) >= cap() * .52f
+                state.searchPullRaw = 0f
                 state.pulledByTouch = false
+                if (!latestEnabled) return Velocity.Zero
                 // While stretched, the gesture belongs to the elastic coordinate.
                 // Transfer its actual release velocity instead of starting a second
                 // content fling that would move the list underneath the rebound.
@@ -219,7 +233,13 @@ internal fun Modifier.elasticEdgeScroll(
             }
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                if (!latestEnabled) return Velocity.Zero
+                if (!latestInteractionEnabled) return Velocity.Zero
+                if (!latestEnabled) {
+                    val search = state.searchRequested
+                    state.reset()
+                    if (search && atEdge(1f)) latestSearch?.invoke()
+                    return Velocity.Zero
+                }
                 val residual = axis(available)
                 val intercepted = state.interceptedVelocity
                 val impact = state.flingImpactDirection
@@ -234,7 +254,7 @@ internal fun Modifier.elasticEdgeScroll(
                     if (speed != 0f) state.edgeDirection = speed.sign
                     release(speed)
                 } else state.reset()
-                if (search && pulled) latestSearch?.invoke()
+                if (search && atEdge(1f)) latestSearch?.invoke()
                 return if (speed != 0f && intercepted == 0f) velocity(residual) else Velocity.Zero
             }
         }

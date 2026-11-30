@@ -42,6 +42,25 @@ class ElasticScrollTest {
         assertEquals(2500f, ElasticEdgePhysics.releaseVelocity(2500f, cap, resistance), 0f)
     }
 
+    @Test fun onlyRealOutwardEdgeImpactsCanBounce() {
+        // Positive gesture motion is toward the start; negative is toward the end.
+        for (speed in listOf(-4000f, -150f, 150f, 4000f)) {
+            assertFalse(ElasticEdgePhysics.atEdge(speed, true, true))
+            assertEquals(0f, ElasticEdgePhysics.impactVelocity(speed, speed, speed, true, true), 0f)
+        }
+        assertTrue(ElasticEdgePhysics.atEdge(500f, false, true))
+        assertFalse(ElasticEdgePhysics.atEdge(-500f, false, true))
+        assertTrue(ElasticEdgePhysics.atEdge(-500f, true, false))
+        assertFalse(ElasticEdgePhysics.atEdge(500f, true, false))
+        assertEquals(0f, ElasticEdgePhysics.impactVelocity(500f, 0f, 0f, false, true), 0f)
+        assertEquals(0f, ElasticEdgePhysics.impactVelocity(-500f, -1f, 0f, false, true), 0f)
+        assertEquals(500f, ElasticEdgePhysics.impactVelocity(500f, 1f, 0f, false, true), 0f)
+        assertEquals(-500f, ElasticEdgePhysics.impactVelocity(-500f, -1f, 0f, true, false), 0f)
+        // A canceled spring at the previous edge cannot affect the opposite one.
+        assertEquals(0f, ElasticEdgePhysics.impactVelocity(-500f, 1f, 500f, true, false), 0f)
+        assertEquals(500f, ElasticEdgePhysics.impactVelocity(0f, 1f, 500f, false, true), 0f)
+    }
+
     @Test fun resistanceIsSymmetricBoundedAndEventRateIndependent() {
         val single = elasticOffset(0f, 500f, 100f, .52f)
         var split = 0f
