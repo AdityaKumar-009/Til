@@ -218,7 +218,7 @@ class StationaryTileWallpaperRenderTest {
     @Test fun horizontalPanoramaKeepsPhotoInsideMovingTileAndFixedInWindow() =
         verifyHorizontalPanorama(false)
 
-    @Test fun horizontalPanoramaParallaxMovesPhotoAtOneFifthPageSpeed() =
+    @Test fun horizontalPanoramaParallaxMovesPhotoAtEightyPercentPageSpeed() =
         verifyHorizontalPanorama(true)
 
     private fun verifyHorizontalPanorama(parallax: Boolean) {

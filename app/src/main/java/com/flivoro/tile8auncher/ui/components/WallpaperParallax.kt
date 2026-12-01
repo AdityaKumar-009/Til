@@ -15,10 +15,9 @@ internal object WallpaperParallax {
     const val RIBBON_RATE = 0.065f
     const val HIGHLIGHT_RATE = 0.11f
     const val IMAGE_RATE = 0.08f
-    // The phone panorama is a single screen-width journey, unlike the
-    // potentially long vertical list. A slightly stronger depth cue makes
-    // this short gesture visible without dragging the entire photo with it.
-    const val PANORAMA_RATE = .20f
+    // Follow 80% of the phone page's horizontal travel while preserving a
+    // 20% relative depth difference. Vertical scrolling retains IMAGE_RATE.
+    const val PANORAMA_RATE = .80f
 
     /** Same signed displacement as the page, at a fraction of its speed. */
     fun panoramaOffset(enabled: Boolean, pageTranslationPx: Float): Offset =
