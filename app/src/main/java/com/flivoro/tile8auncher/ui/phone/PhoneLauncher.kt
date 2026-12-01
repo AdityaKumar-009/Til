@@ -52,7 +52,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import com.flivoro.tile8auncher.ui.components.awaitHomeScrollOrigin
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -427,8 +426,6 @@ fun PhoneLauncherSurface(
     wallpaperParallaxEnabled: Boolean = appsRepository.getWallpaperParallaxEnabled(),
     skipEntranceForRecovery: Boolean = false,
     homeScrollRequest: Int = 0,
-    acknowledgedHomeScrollRequest: Int = 0,
-    onHomeScrollCompleted: (Int) -> Unit = {},
 ) {
     var classicHomeTap by remember(mode) { mutableStateOf(0) }
     var classicHomeEntrance by remember(mode) { mutableStateOf(-1) }
@@ -560,34 +557,24 @@ fun PhoneLauncherSurface(
         mutableStateOf<Map<String, Int>>(emptyMap())
     }
     val startScroll = rememberScrollState()
-    var handledHomeScroll by remember(mode) { mutableIntStateOf(acknowledgedHomeScrollRequest) }
+    var handledHomeScroll by remember(mode) { mutableIntStateOf(homeScrollRequest) }
     val latestHomeScrollRequest by rememberUpdatedState(homeScrollRequest)
-    val latestHomeScrollCompleted by rememberUpdatedState(onHomeScrollCompleted)
     val homeScrollPending = homeScrollRequest != handledHomeScroll
     LaunchedEffect(mode, homeScrollPending, showApps, interactionEnabled, isLaunching) {
-        if (!homeScrollPending || !interactionEnabled || isLaunching) return@LaunchedEffect
-        // Activity's page notification may lag behind a live swipe. The request
-        // still owns Start even if it was routed as a redundant HOME.
-        if (showApps) {
-            showApps = false
-            alphabetOpen = false
-            editing = null
-            actionCenterOpen = false
+        if (!homeScrollPending || showApps || !interactionEnabled || isLaunching)
             return@LaunchedEffect
-        }
-        awaitHomeScrollOrigin(
-            atOrigin = { startScroll.value == 0 },
-            isScrolling = { startScroll.isScrollInProgress },
-            animateToOrigin = {
-                // Longer distances receive a slightly longer ease-out.
+        try {
+            if (startScroll.value != 0) {
+                // Longer distances receive a slightly longer ease-out. The
+                // native scroll state drives both tile motion and parallax.
                 val durationMs = (300 + startScroll.value / densityScale / 8f)
                     .roundToInt().coerceIn(300, 650)
                 startScroll.animateScrollTo(0, tween(durationMs,
                     easing = androidx.compose.animation.core.FastOutSlowInEasing))
-            },
-        )
-        handledHomeScroll = latestHomeScrollRequest
-        latestHomeScrollCompleted(handledHomeScroll)
+            }
+        } finally {
+            handledHomeScroll = latestHomeScrollRequest
+        }
     }
     val latestWallpaperScrollCallback by rememberUpdatedState(onWallpaperScrollOffsetChanged)
     LaunchedEffect(startScroll) {

@@ -2,7 +2,6 @@ package com.flivoro.tile8auncher
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
@@ -40,8 +39,6 @@ class PhoneHomeScrollTest {
         PhoneLayoutStore.saveOrder(context, mode, tiles.map { it.id })
         LauncherFeatureStore.setPhoneSmallColumns(context, mode, 4)
         val request = mutableIntStateOf(0)
-        val enabled = mutableStateOf(true)
-        val completed = AtomicInteger(0)
         val position = AtomicInteger(0)
         val repo = AppsRepository(context)
         try {
@@ -50,9 +47,8 @@ class PhoneHomeScrollTest {
                 MaterialTheme {
                     PhoneLauncherSurface(mode = mode, tiles = tiles, sections = emptyList(),
                         appsRepository = repo, homeRequest = 0, entranceRequest = 0,
-                        launchingTileId = null, isLaunching = false, interactionEnabled = enabled.value,
+                        launchingTileId = null, isLaunching = false, interactionEnabled = true,
                         wallpaperStyle = 0, homeScrollRequest = request.intValue,
-                        onHomeScrollCompleted = { completed.set(it) },
                         onWallpaperScrollOffsetChanged = { position.set(it.toInt()) },
                         onLaunch = { _, _, _ -> }, onExitFinished = {},
                         onOpenSettings = {}, onOpenAppInfo = {})
@@ -82,33 +78,6 @@ class PhoneHomeScrollTest {
             compose.mainClock.advanceTimeBy(350)
             compose.waitForIdle()
             assertEquals("HOME at origin must remain settled", 0, position.get())
-            assertEquals(request.intValue, completed.get())
-
-            // Reproduce a lifecycle/launch gate interrupting the animation.
-            // The old finally block consumed this request despite nonzero scroll.
-            compose.onRoot().performTouchInput {
-                swipe(Offset(width * .5f, height * .8f),
-                    Offset(width * .5f, height * .25f), 500)
-            }
-            compose.mainClock.advanceTimeBy(1800)
-            compose.waitForIdle()
-            assertTrue(position.get() > 100)
-            val beforeInterruptedRequest = completed.get()
-            compose.runOnIdle { request.intValue++ }
-            compose.mainClock.advanceTimeBy(80)
-            compose.runOnIdle { enabled.value = false }
-            compose.mainClock.advanceTimeBy(100)
-            compose.waitForIdle()
-            assertTrue("Interrupted scroll must still be away from origin", position.get() > 0)
-            assertEquals("Cancelled animation must not acknowledge HOME",
-                beforeInterruptedRequest, completed.get())
-            compose.runOnIdle { request.intValue++ }
-            compose.mainClock.advanceTimeBy(100)
-            compose.runOnIdle { enabled.value = true }
-            compose.mainClock.advanceTimeBy(1100)
-            compose.waitForIdle()
-            assertEquals("Pending HOME must retry when interaction resumes", 0, position.get())
-            assertEquals(request.intValue, completed.get())
         } finally {
             PhoneLayoutStore.saveOrder(context, mode, oldOrder)
         }

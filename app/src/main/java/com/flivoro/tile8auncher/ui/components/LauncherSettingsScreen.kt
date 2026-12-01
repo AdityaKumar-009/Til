@@ -86,7 +86,6 @@ internal fun LauncherSettingsScreen(
     appsRepository: AppsRepository?,
     onWallpaperStyleChanged: ((Int) -> Unit)? = null,
     onWallpaperParallaxChanged: ((Boolean) -> Unit)? = null,
-    onSelectLauncherMode: ((LauncherUiMode) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val repository = appsRepository ?: remember(context) { AppsRepository(context.applicationContext) }
@@ -321,14 +320,9 @@ internal fun LauncherSettingsScreen(
     LauncherModePicker(showModes, mode, onDismiss = { showModes = false }, onSelect = { choice ->
         showModes = false
         if (choice != mode) {
-            if (onSelectLauncherMode != null) {
-                onSelectLauncherMode(choice)
-            } else {
-                // Standalone settings previews do not own an Activity scene.
-                onClose()
-                LauncherFeatureStore.setLauncherUiMode(context, choice,
-                    phoneRenderAttempted = choice != LauncherUiMode.DESKTOP)
-            }
+            LauncherFeatureStore.setLauncherUiMode(context, choice,
+                phoneRenderAttempted = choice != LauncherUiMode.DESKTOP)
+            onClose()
         }
     })
     AnimationStylePicker(showAnimations, animation, onDismiss = { showAnimations = false },
