@@ -198,7 +198,7 @@ class LauncherUnlockRecoveryTest {
                 .apply { isAccessible = true }.setBoolean(compose.activity, false)
             MainActivity::class.java.getDeclaredMethod("setEntranceReady", Boolean::class.javaPrimitiveType)
                 .apply { isAccessible = true }.invoke(compose.activity, false)
-            compose.activity.onNewIntent(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME))
+            deliverHome(compose.activity)
         }
         assertVisible(mode, "home-hidden-gate")
     }
@@ -230,7 +230,7 @@ class LauncherUnlockRecoveryTest {
             }
             compose.waitForIdle()
             compose.runOnUiThread {
-                activity.onNewIntent(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME))
+                deliverHome(activity)
             }
             compose.waitUntil(10_000) { recoveryEpoch() > before }
         } finally {
@@ -256,6 +256,12 @@ class LauncherUnlockRecoveryTest {
             shell("wm dismiss-keyguard")
             assertVisible(mode, "wake-$cycle")
         }
+    }
+
+    private fun deliverHome(activity: MainActivity) {
+        MainActivity::class.java.getDeclaredMethod("onNewIntent", Intent::class.java)
+            .apply { isAccessible = true }
+            .invoke(activity, Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME))
     }
 
     private fun shell(command: String) {
