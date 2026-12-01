@@ -2929,6 +2929,7 @@ private fun PhoneStartGrid(
         val latestEditId by rememberUpdatedState(editingTileId)
         val latestSelect by rememberUpdatedState(onLongClick)
         val latestMove by rememberUpdatedState(onMoveTile)
+        val latestMerge by rememberUpdatedState(onMergeTile)
         val latestClassicHit by rememberUpdatedState<(Offset) -> Int?>({ point ->
             // Use stable grid coordinates, not the moving/scaled tile's local coordinates.
             val selected = tiles.indexOfFirst { editId(it.id) == editingTileId }
@@ -2957,7 +2958,7 @@ private fun PhoneStartGrid(
             }
         })
         val dragModifier = if (classicRootDrag) Modifier.pointerInput(
-            tileIds, columns, cellStepPx, interactionEnabled, isLaunching,
+            tileIds, slots, columns, cellStepPx, interactionEnabled, isLaunching,
         ) {
             if (!interactionEnabled || isLaunching) return@pointerInput
             awaitEachGesture {
@@ -2969,7 +2970,6 @@ private fun PhoneStartGrid(
                 if (!wasEditing && LauncherFeatureStore.widgetStackIds(dragContext, sourceId).isNotEmpty())
                     return@awaitEachGesture
                 val threshold = viewConfiguration.touchSlop
-                var lastPoint = down.position
                 if (!wasEditing) {
                     // Disco starts its edit intro after a 500ms hold. A swipe or
                     // release before that belongs to the existing Start scroller.
@@ -2978,9 +2978,8 @@ private fun PhoneStartGrid(
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             val change = event.changes.firstOrNull { it.id == down.id }
                                 ?: return@withTimeoutOrNull true
-                            lastPoint = change.position
                             if (!change.pressed || event.changes.count { it.pressed } > 1 ||
-                                (lastPoint - down.position).getDistance() > threshold)
+                                (change.position - down.position).getDistance() > threshold)
                                 return@withTimeoutOrNull true
                         }
                         @Suppress("UNREACHABLE_CODE")
@@ -2994,6 +2993,7 @@ private fun PhoneStartGrid(
                 val anchor = Offset(gridSidePx + origin.column * cellStepPx, origin.row * cellStepPx)
                 var active = false
                 var target = source
+                var centeredSince: Long? = null
                 try {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -3004,7 +3004,18 @@ private fun PhoneStartGrid(
                             if (active) {
                                 // Save once, after the finger is lifted; all preceding
                                 // reflows were just a local preview.
-                                if (source != target) latestMove(editId(sourceId), editId(tileIds[target]))
+                                if (source != target) {
+                                    val from = editId(sourceId)
+                                    val to = editId(tileIds[target])
+                                    // Ordinary centered drops reorder just like Disco.
+                                    // Preserve TIL's folder extension only with a deliberate dwell.
+                                    val intentionalMerge = centeredSince?.let {
+                                        change.uptimeMillis - it >= 650L
+                                    } == true && ClassicPhoneEditMotion.isCentered(
+                                        slots, source, target, change.position - down.position, cellStepPx)
+                                    if (intentionalMerge) latestMerge(from, to)
+                                    else latestMove(from, to)
+                                }
                             }
                             break
                         }
@@ -3018,8 +3029,14 @@ private fun PhoneStartGrid(
                             val nextTarget = ClassicPhoneEditMotion.dragTarget(slots, source, delta, cellStepPx)
                             if (nextTarget != target) {
                                 target = nextTarget
+                                centeredSince = null
                                 dragHaptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
+                            val centered = target != source && ClassicPhoneEditMotion.isCentered(
+                                slots, source, target, delta, cellStepPx)
+                            if (centered) {
+                                if (centeredSince == null) centeredSince = change.uptimeMillis
+                            } else centeredSince = null
                             classicDrag = ClassicStartDrag(sourceId, source, target, anchor + delta)
                         }
                     }

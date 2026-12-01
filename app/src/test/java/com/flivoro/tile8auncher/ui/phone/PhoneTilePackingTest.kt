@@ -50,6 +50,8 @@ class PhoneTilePackingTest {
         assertEquals(0, ClassicPhoneEditMotion.dragTarget(slots, 0, Offset(10f, 10f), 100f))
         assertEquals(1, ClassicPhoneEditMotion.dragTarget(slots, 0, Offset(200f, 0f), 100f))
         assertEquals(2, ClassicPhoneEditMotion.dragTarget(slots, 0, Offset(0f, 200f), 100f))
+        assertTrue(ClassicPhoneEditMotion.isCentered(slots, 0, 1, Offset(200f, 0f), 100f))
+        assertTrue(!ClassicPhoneEditMotion.isCentered(slots, 0, 1, Offset(110f, 0f), 100f))
     }
 
     @Test fun emptyStartProducesNoSlots() {

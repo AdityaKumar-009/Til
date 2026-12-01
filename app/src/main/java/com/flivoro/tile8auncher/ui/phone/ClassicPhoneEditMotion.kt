@@ -36,6 +36,16 @@ internal object ClassicPhoneEditMotion {
         } ?: source
     }
 
+    /** Deliberate center-hover target for TIL's optional folder extension. */
+    fun isCentered(slots: List<PhoneTileSlot>, source: Int, target: Int, travel: Offset, step: Float): Boolean {
+        val from = slots.getOrNull(source) ?: return false
+        val to = slots.getOrNull(target) ?: return false
+        val dx = (from.column + from.columns * .5f - to.column - to.columns * .5f) * step + travel.x
+        val dy = (from.row + from.rows * .5f - to.row - to.rows * .5f) * step + travel.y
+        return kotlin.math.abs(dx) < to.columns * step * .32f &&
+            kotlin.math.abs(dy) < to.rows * step * .32f
+    }
+
     /** Preview packed locations by original tile identity; persistence happens only on release. */
     fun previewSlots(sizes: List<TileSize>, columns: Int, source: Int, target: Int): List<PhoneTileSlot> {
         if (source !in sizes.indices || target !in sizes.indices || source == target)
