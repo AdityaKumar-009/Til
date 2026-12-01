@@ -6,6 +6,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -17,6 +19,7 @@ import com.flivoro.tile8auncher.features.LauncherUiMode
 import com.flivoro.tile8auncher.features.LauncherFeatureStore
 import com.flivoro.tile8auncher.ui.phone.PhoneLauncherSurface
 import com.flivoro.tile8auncher.ui.phone.PhoneLayoutStore
+import com.flivoro.tile8auncher.ui.phone.PhoneFolderStore
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -29,6 +32,73 @@ class PhoneHomeScrollTest {
 
     @Test fun classicRepeatedHomeAnimatesToZero() = checkScroll(LauncherUiMode.PHONE_8)
     @Test fun mobileRepeatedHomeAnimatesToZero() = checkScroll(LauncherUiMode.MOBILE_10)
+
+    @Test fun classicDragScrollsAtEdgesAndCreatesFolderOnStationaryHover() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val mode = LauncherUiMode.PHONE_8
+        val tiles = List(40) { i ->
+            TileModel(id = "drag_fixture_$i", title = "Drag $i", colorValue = 0xff0078d7,
+                iconGlyph = "A", size = TileSize.MEDIUM)
+        }
+        val oldOrder = PhoneLayoutStore.order(context, mode, emptyList())
+        val oldFolders = PhoneFolderStore.read(context, mode)
+        val oldColumns = LauncherFeatureStore.phoneSmallColumns(context, mode)
+        PhoneLayoutStore.saveOrder(context, mode, tiles.map { it.id })
+        PhoneFolderStore.save(context, mode, emptyList())
+        LauncherFeatureStore.setPhoneSmallColumns(context, mode, 4)
+        val offset = AtomicInteger(0)
+        val repository = AppsRepository(context)
+        try {
+            compose.setContent {
+                MaterialTheme {
+                    PhoneLauncherSurface(mode = mode, tiles = tiles, sections = emptyList(),
+                        appsRepository = repository, homeRequest = 0, entranceRequest = 0,
+                        launchingTileId = null, isLaunching = false, interactionEnabled = true,
+                        wallpaperStyle = 0, onWallpaperScrollOffsetChanged = { offset.set(it.toInt()) },
+                        onLaunch = { _, _, _ -> }, onExitFinished = {},
+                        onOpenSettings = {}, onOpenAppInfo = {})
+                }
+            }
+            fun tileCenter(index: Int): Offset = compose.onNodeWithTag(
+                "phone-start-tile-drag_fixture_$index", useUnmergedTree = true
+            ).fetchSemanticsNode().boundsInRoot.center
+            val first = tileCenter(0)
+            val second = tileCenter(1)
+            val root = compose.onRoot()
+            root.performTouchInput { down(first) }
+            // Real elapsed time is required: the hover clock runs without move events.
+            Thread.sleep(1100)
+            root.performTouchInput { moveTo(second) }
+            compose.waitUntil(timeoutMillis = 4000) {
+                compose.onAllNodesWithTag("phone-folder-drop-ready", useUnmergedTree = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            root.performTouchInput { up() }
+            compose.waitUntil(timeoutMillis = 4000) {
+                PhoneFolderStore.read(context, mode).any {
+                    it.children.toSet() == setOf("drag_fixture_0", "drag_fixture_1")
+                }
+            }
+            compose.waitForIdle()
+            val source = tileCenter(2)
+            root.performTouchInput { down(source) }
+            Thread.sleep(1100)
+            root.performTouchInput { moveTo(Offset(source.x, height * .94f)) }
+            compose.waitUntil(timeoutMillis = 5000) { offset.get() > 100 }
+            val downOffset = offset.get()
+            root.performTouchInput { moveTo(Offset(source.x, height * .04f)) }
+            compose.waitUntil(timeoutMillis = 5000) { offset.get() < downOffset }
+            root.performTouchInput { up() }
+            compose.waitForIdle()
+            val settled = offset.get()
+            Thread.sleep(300)
+            assertEquals("Auto-scroll must stop on release", settled, offset.get())
+        } finally {
+            PhoneLayoutStore.saveOrder(context, mode, oldOrder)
+            PhoneFolderStore.save(context, mode, oldFolders)
+            LauncherFeatureStore.setPhoneSmallColumns(context, mode, oldColumns)
+        }
+    }
 
     private fun checkScroll(mode: LauncherUiMode) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
