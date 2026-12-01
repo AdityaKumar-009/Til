@@ -175,6 +175,34 @@ class PhoneMotionRenderTest {
         compose.captureFidelity("${mode.name.lowercase()}-native-rest")
         assertTrue("Fixture must draw actual tiles", coloredFraction(resting) > .35)
 
+        // Device regression: the list briefly appears, then jumps back to
+        // Start when the finger lifts. A slow deliberate 40% swipe must commit,
+        // even with a pause and a small reverse movement near pointer-up.
+        repeat(3) {
+            compose.onRoot().performTouchInput {
+                down(Offset(width * .76f, height * .42f))
+                moveBy(Offset(-width * .20f, height * .012f), 180)
+            }
+            compose.mainClock.advanceTimeByFrame()
+            compose.onRoot().performTouchInput {
+                moveBy(Offset(-width * .20f, 0f), 180)
+                moveBy(Offset(width * .015f, 0f), 80)
+                advanceEventTime(200)
+                up()
+            }
+            compose.mainClock.advanceTimeBy(400)
+            compose.onNodeWithText("Alpha").assertIsDisplayed()
+            compose.onRoot().performTouchInput {
+                down(Offset(width * .24f, height * .42f))
+                moveBy(Offset(width * .40f, 0f), 400)
+                advanceEventTime(200)
+                up()
+            }
+            compose.mainClock.advanceTimeBy(400)
+            assertTrue("Slow reverse panorama did not settle to Start in $mode",
+                difference(resting, capture("slow-panorama-return-$it")) < .01)
+        }
+
         if (mode == LauncherUiMode.MOBILE_10) {
             // Device regression: swiping to All Apps while the Start entrance
             // is still zooming left its hidden layers frozen at that frame.
