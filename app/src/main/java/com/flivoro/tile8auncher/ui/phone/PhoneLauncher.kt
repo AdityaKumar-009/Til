@@ -23,7 +23,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -92,6 +93,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
@@ -971,18 +973,32 @@ fun PhoneLauncherSurface(
     // The W10M tile/app launch effects remain on their independent motion clock.
     val classicPanorama = remember(mode) { Animatable(if (showApps) 1f else 0f) }
     val panoramaScope = rememberCoroutineScope()
-    var classicDragPosition by remember(mode) { mutableStateOf<Float?>(null) }
-    var classicReleasePosition by remember(mode) { mutableStateOf<Float?>(null) }
-    var classicReleaseRequest by remember(mode) { mutableStateOf(0) }
-    LaunchedEffect(mode, showApps, suppressReturnPaneTransition, classicReleaseRequest) {
+    // Only a genuine HOME/screen-off event replaces the gesture state.
+    // Recomposition, the current page, and entrance clocks do not.
+    var classicDragPosition by remember(mode, motionHomeRequest, screenOffRequest) {
+        mutableStateOf<Float?>(null)
+    }
+    var classicReleasePosition by remember(mode, motionHomeRequest, screenOffRequest) {
+        mutableStateOf<Float?>(null)
+    }
+    var classicReleaseRequest by remember(mode, motionHomeRequest, screenOffRequest) {
+        mutableIntStateOf(0)
+    }
+    val panoramaDragging = classicDragPosition != null
+    LaunchedEffect(mode, showApps, suppressReturnPaneTransition, classicReleaseRequest, panoramaDragging,
+        motionHomeRequest, screenOffRequest) {
+        // A new drag cancels the old settle through this effect's key. No
+        // competing animation is allowed to clear the finger's position.
+        if (panoramaDragging) return@LaunchedEffect
         if (suppressReturnPaneTransition && isClassicPhone) {
-            classicDragPosition = null
             classicReleasePosition = null
             classicPanorama.snapTo(0f)
         } else {
-            classicReleasePosition?.let { classicPanorama.snapTo(it) }
-            classicReleasePosition = null
-            classicDragPosition = null
+            val release = classicReleasePosition
+            if (release != null) {
+                classicPanorama.snapTo(release)
+                if (classicReleasePosition == release) classicReleasePosition = null
+            }
             classicPanorama.animateTo(if (showApps) 1f else 0f, tween(
                 durationMillis = if (isTen) 260
                     else if (isClassicPhone && classicPinReturn) 750 else 270,
@@ -992,50 +1008,96 @@ fun PhoneLauncherSurface(
             if (!showApps) classicPinReturn = false
         }
     }
-    val gestureModifier = Modifier.pointerInput(mode, showApps, interactionEnabled, isLaunching) {
-        if (!interactionEnabled || isLaunching) return@pointerInput
-        val velocity = VelocityTracker()
-        fun releasePanoramaDrag(cancelled: Boolean) {
-            val position = classicDragPosition ?: return
-            // Keep the exact finger position painted until the settling
-            // LaunchedEffect applies snapTo(position). This also guarantees a
-            // canceled/disposed pointer handler cannot leave drag override
-            // active forever, hiding all subsequent Animatable updates.
-            classicReleasePosition = position
-            classicDragPosition = null
-            if (!cancelled) {
-                val speed = velocity.calculateVelocity().x / densityScale
-                showApps = if (kotlin.math.abs(speed) > 600f) speed < 0f else position >= .5f
+    val latestPanoramaEnabled by rememberUpdatedState(interactionEnabled && !isLaunching &&
+        editing == null && !alphabetOpen && !actionCenterOpen && !phoneSettingsOpen)
+    val gestureModifier = Modifier.pointerInput(mode, motionHomeRequest, screenOffRequest) {
+        awaitEachGesture {
+            // Observe down even when a tile's tap handler has consumed it.
+            // Until a direction wins, do not consume anything: vertical
+            // scrolling, taps, long presses and inline widgets remain native.
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            if (!latestPanoramaEnabled) return@awaitEachGesture
+            val velocity = VelocityTracker()
+            velocity.addPosition(down.uptimeMillis, Offset.Zero)
+            var travel = Offset.Zero
+            var claimed = false
+            var startOnApps = showApps
+            var finished = false
+            try {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!latestPanoramaEnabled) break
+                    // Multi-touch belongs to its own recognizer, not navigation.
+                    if (event.changes.count { it.pressed } > 1) break
+                    val delta = change.position - change.previousPosition
+                    travel += delta
+                    velocity.addPosition(change.uptimeMillis, travel)
+                    if (!change.pressed) {
+                        if (claimed) {
+                            change.consume()
+                            val position = classicDragPosition ?: break
+                            val speed = velocity.calculateVelocity().x / densityScale
+                            Snapshot.withMutableSnapshot {
+                                classicReleasePosition = position
+                                classicDragPosition = null
+                                showApps = PhonePanoramaPolicy.destination(startOnApps, position, speed)
+                                classicReleaseRequest++
+                            }
+                            finished = true
+                        }
+                        break
+                    }
+                    if (!claimed) {
+                        val ax = kotlin.math.abs(travel.x)
+                        val ay = kotlin.math.abs(travel.y)
+                        val slop = viewConfiguration.touchSlop
+                        if (ay >= slop && ay > ax) break
+                        if (ax < slop || ax <= ay) {
+                            // Allow a child to claim its own gesture before
+                            // horizontal slop is crossed (e.g. a widget).
+                            val final = awaitPointerEvent(PointerEventPass.Final)
+                            if (final.changes.any { it.id == down.id && it.isConsumed &&
+                                    it.position != it.previousPosition }) break
+                            continue
+                        }
+                        val initial = classicDragPosition ?: classicReleasePosition ?: classicPanorama.value
+                        startOnApps = showApps
+                        Snapshot.withMutableSnapshot {
+                            if (isClassicPhone) {
+                                classicForwardEntranceActive = false
+                                suppressReturnPaneTransition = false
+                            }
+                            classicReleasePosition = null
+                            classicDragPosition = initial
+                        }
+                        claimed = true
+                        // Preserve all travel beyond slop on the first frame.
+                        val beyondSlop = travel.x - kotlin.math.sign(travel.x) * slop
+                        classicDragPosition = PhonePanoramaPolicy.advance(initial, beyondSlop, size.width.toFloat())
+                    } else {
+                        classicDragPosition = PhonePanoramaPolicy.advance(
+                            classicDragPosition ?: classicPanorama.value, delta.x, size.width.toFloat())
+                    }
+                    // After horizontal ownership is established, consume on
+                    // Initial before any nested vertical list or tile press
+                    // can cancel the already-moving panorama.
+                    change.consume()
+                }
+            } finally {
+                if (claimed && !finished) {
+                    // Actual cancellation (HOME, launch, multi-touch) returns
+                    // to the selected page. A normal finger-up always commits
+                    // via the distance/velocity decision above.
+                    classicDragPosition?.let { position ->
+                        Snapshot.withMutableSnapshot {
+                            classicReleasePosition = position
+                            classicDragPosition = null
+                            classicReleaseRequest++
+                        }
+                    }
+                }
             }
-            classicReleaseRequest++
-        }
-        try {
-            detectHorizontalDragGestures(
-            onDragStart = {
-                velocity.resetTracking()
-                if (isClassicPhone) classicForwardEntranceActive = false
-                classicDragPosition = classicPanorama.value
-                // Drag uses classicDragPosition instead of Animatable.value.
-                // Do not launch an asynchronous stop(): it can run AFTER the
-                // release starts animateTo(), cancel that new animation and
-                // leave the entire Start/Apps panorama frozen mid-swipe.
-                // releasePanoramaDrag triggers the single settling effect,
-                // whose snapTo() safely interrupts any previous animation.
-            },
-            onHorizontalDrag = { change, amount ->
-                velocity.addPosition(change.uptimeMillis, change.position)
-                classicDragPosition = ((classicDragPosition ?: classicPanorama.value) -
-                    amount / paneBounds.width.coerceAtLeast(1f)).coerceIn(0f, 1f)
-                change.consume()
-            },
-            onDragEnd = { releasePanoramaDrag(false) },
-            onDragCancel = { releasePanoramaDrag(true) },
-            )
-        } finally {
-            // pointerInput is recreated on page/interaction changes; coroutine
-            // disposal is not guaranteed to invoke onDragCancel. Always finish
-            // an unfinished finger drag on that path as well.
-            releasePanoramaDrag(true)
         }
     }
 
