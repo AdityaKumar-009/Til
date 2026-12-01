@@ -156,12 +156,36 @@ class LauncherUnlockRecoveryTest {
                     MainActivity::class.java.getDeclaredMethod("scheduleClassicPhoneResume")
                         .apply { isAccessible = true }.invoke(compose.activity)
                 }
-                assertFalse(ready())
+                // Classic resume no longer hides the window for a 200ms delay.
+                assertTrue("Classic return must be ready immediately", ready())
                 signal(Intent.ACTION_SCREEN_OFF)
-                SystemClock.sleep(300) // Let the obsolete 200ms return callback run.
+                SystemClock.sleep(300)
                 assertVisible(mode, "interrupted-return")
             }
         }
+    }
+
+    @Test fun abandonedExternalHandoffRecoversAllThreeModes() = allModes { mode ->
+        fun handoffPending(): Boolean {
+            var pending = false
+            instrumentation.runOnMainSync {
+                pending = MainActivity::class.java.getDeclaredMethod("getLaunchHandoffPending")
+                    .apply { isAccessible = true }.invoke(compose.activity) as Boolean
+            }
+            return pending
+        }
+        compose.runOnUiThread {
+            // Model Android accepting the request but never delivering the
+            // expected window transition. No Compose frame acknowledgement
+            // is required by the independent recovery timer.
+            MainActivity::class.java.getDeclaredMethod("setLaunchHandoffPending", Boolean::class.javaPrimitiveType)
+                .apply { isAccessible = true }.invoke(compose.activity, true)
+            MainActivity::class.java.getDeclaredMethod("armMotionRecovery")
+                .apply { isAccessible = true }.invoke(compose.activity)
+        }
+        assertTrue(handoffPending())
+        compose.waitUntil(8_000) { !handoffPending() }
+        assertVisible(mode, "abandoned-handoff")
     }
 
     @Test fun actualDisplaySleepAndWakeRestoresAllThreeModesRepeatedly() = allModes { mode ->
