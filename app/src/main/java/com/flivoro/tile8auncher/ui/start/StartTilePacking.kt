@@ -155,14 +155,29 @@ internal fun packStartTiles(
         // anchors, which preserves deliberate holes instead of compacting the dragged tile away.
         val pending = mutableListOf<TileModel>()
         val maxReasonableBand = groupTiles.size.coerceAtLeast(1)
+        // Old releases wrote a complete landscape snapshot without its row count. For a
+        // multi-band legacy group, its occupied height is the best available migration hint.
+        // A single-band legacy anchor stays backward compatible.
+        val legacyAnchors = groupTiles.filter {
+            it.startGridRows == null && it.startBand != null &&
+                it.startRow != null && it.startColumn != null
+        }
+        val legacyRows = if (legacyAnchors.any { (it.startBand ?: 0) > 0 }) {
+            legacyAnchors.maxOf { it.startRow!! + it.size.startTileSpan().rows }
+                .coerceAtLeast(START_GRID_MIN_ROWS)
+        } else null
         groupTiles.forEach { tile ->
             val band = tile.startBand
             val column = tile.startColumn
             val row = tile.startRow
             val canTryExplicit = band != null && column != null && row != null &&
-                band in 0..maxReasonableBand
+                band in 0..maxReasonableBand &&
+                (tile.startGridRows ?: legacyRows).let { it == null || it == rowCount }
 
-            val placed = if (canTryExplicit) {
+            val placed = if (canTryExplicit && column!! >= 0 && row!! >= 0 &&
+                column <= columnCount - tile.size.startTileSpan().columns &&
+                row <= rowCount - tile.size.startTileSpan().rows
+            ) {
                 builderAt(band!!).placeAt(tile, column!!, row!!)
             } else {
                 null
@@ -170,11 +185,17 @@ internal fun packStartTiles(
             if (placed == null) pending += tile
         }
 
-        pending.forEach { tile ->
+        // Reflow ordinary tiles first, then place new pins only after the visible tail.
+        // The saved list order remains the logical fallback when grid height changes.
+        (pending.filterNot { it.appendToStart } + pending.filter { it.appendToStart }).forEach { tile ->
             var placed: PackedTile? = null
-            for (builder in builders) {
-                placed = builder.place(tile)
-                if (placed != null) break
+            if (tile.appendToStart) {
+                placed = builders.lastOrNull()?.place(tile, afterLast = true)
+            } else {
+                for (builder in builders) {
+                    placed = builder.place(tile)
+                    if (placed != null) break
+                }
             }
             if (placed == null) {
                 val builder = BandBuilder(columnCount, rowCount)
@@ -213,12 +234,16 @@ private class BandBuilder(
     val hasTiles: Boolean
         get() = placedTiles.isNotEmpty()
 
-    fun place(tile: TileModel): PackedTile? {
+    fun place(tile: TileModel, afterLast: Boolean = false): PackedTile? {
         val span = tile.size.startTileSpan()
         if (span.columns > columns || span.rows > rows) return null
 
+        val lastCell = if (afterLast) {
+            placedTiles.maxOfOrNull { it.row * columns + it.column } ?: -1
+        } else -1
         for (row in 0..(rows - span.rows)) {
             for (column in 0..(columns - span.columns)) {
+                if (row * columns + column <= lastCell) continue
                 placeAt(tile, column, row)?.let { return it }
             }
         }
@@ -266,3 +291,35 @@ private class BandBuilder(
         return true
     }
 }
+
+
+/** Reuse a pin group only when it is actually the rightmost group in Start. */
+internal fun trailingStartPin(tiles: List<TileModel>, tile: TileModel): TileModel {
+    val tail = tiles.distinctBy { it.effectiveStartGroupId() }.lastOrNull()
+    val tailId = tail?.effectiveStartGroupId()
+    val reuse = tailId != null && (tailId.startsWith("pinned:") || tailId == "legacy:Start")
+    return tile.copy(
+        groupId = if (reuse) tailId!! else "pinned:${tile.id}",
+        groupName = if (reuse) tail!!.groupName else "",
+        order = tiles.size,
+        startBand = null,
+        startColumn = null,
+        startRow = null,
+        startGridRows = null,
+        appendToStart = true,
+    )
+}
+
+/** Commit the final rendered geometry, not the pre-drag list order or a hover preview. */
+internal fun commitStartTileLayout(tiles: List<TileModel>, gridRows: Int): List<TileModel> =
+    packStartTiles(tiles, gridRows).bands.flatMap { band ->
+        band.tiles.sortedWith(compareBy<PackedTile> { it.row }.thenBy { it.column }).map { placed ->
+            placed.tile.copy(
+                startBand = band.continuationIndex,
+                startColumn = placed.column,
+                startRow = placed.row,
+                startGridRows = band.rows,
+                appendToStart = false,
+            )
+        }
+    }.mapIndexed { index, tile -> tile.copy(order = index) }

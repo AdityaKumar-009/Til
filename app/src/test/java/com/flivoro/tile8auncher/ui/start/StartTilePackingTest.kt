@@ -250,6 +250,73 @@ class StartTilePackingTest {
         assertBandGeometryIsValid(packed)
     }
 
+    @Test
+    fun landscapeSnapshotReflowsInPortraitAndReturnsExactlyInLandscape() {
+        val input = (1..8).map { tile("tile-$it", TileSize.MEDIUM) }
+        val landscape = commitStartTileLayout(input, 4)
+        val portrait = packStartTiles(landscape, 8)
+        assertEquals(1, portrait.bands.size)
+        fun geometry(layout: PackedStartTiles) = layout.bands.flatMap { band ->
+            band.tiles.map { Triple(it.tile.id, band.continuationIndex, it.row to it.column) }
+        }
+        assertEquals(geometry(packStartTiles(input, 4)), geometry(packStartTiles(landscape, 4)))
+        assertBandGeometryIsValid(portrait)
+        assertBandGeometryIsValid(packStartTiles(landscape, 4))
+    }
+
+    @Test
+    fun legacyShortGridAnchorsDoNotKeepExtraPortraitBands() {
+        val legacy = commitStartTileLayout((1..8).map { tile("tile-$it", TileSize.MEDIUM) }, 4)
+            .map { it.copy(startGridRows = null) }
+        assertEquals(2, packStartTiles(legacy, 4).bands.size)
+        assertEquals(1, packStartTiles(legacy, 8).bands.size)
+    }
+
+    @Test
+    fun portraitAnchorsDoNotLeaveStaleBandsWhenShrinkingThenRotatingBack() {
+        val input = (1..9).map { tile("tile-$it", TileSize.MEDIUM) }
+        val saved = commitStartTileLayout(input, 8)
+        val smaller = packStartTiles(saved, 4)
+        assertEquals(3, smaller.bands.size)
+        assertBandGeometryIsValid(smaller)
+        assertEquals(2, packStartTiles(saved, 8).bands.size)
+    }
+
+    @Test
+    fun newPinsNeverReturnToEarlierGroupOrEarlierBand() {
+        val early = tile("early", TileSize.SMALL)
+        val right = tile("right", TileSize.LARGE, group = "Work")
+        val first = trailingStartPin(listOf(early, right), tile("pin-1", TileSize.LARGE))
+        val next = trailingStartPin(listOf(early, right, first), tile("pin-2", TileSize.SMALL))
+        assertEquals(first.groupId, next.groupId)
+        val packed = packStartTiles(listOf(early, right, first, next), 4)
+        assertEquals(listOf("early", "right", "pin-1", "pin-2"), packed.tiles.map { it.tile.id })
+        assertEquals(first.groupId, packed.bands.last().groupId)
+        assertEquals(1, packed.bands.last().continuationIndex)
+        assertBandGeometryIsValid(packed)
+    }
+
+    @Test
+    fun newlyPinnedTileDoesNotBackfillDeliberateHoles() {
+        val previous = tile("previous", TileSize.MEDIUM).copy(
+            startBand = 1, startColumn = 2, startRow = 2, startGridRows = 4,
+        )
+        val fresh = trailingStartPin(listOf(previous), tile("new", TileSize.MEDIUM))
+        val packed = packStartTiles(listOf(previous, fresh), 4)
+        assertEquals(2, packed.bands.last().continuationIndex)
+        assertEquals("new", packed.bands.last().tiles.single().tile.id)
+        assertBandGeometryIsValid(packed)
+    }
+
+    @Test
+    fun dragCommitPersistsVisualOrderForOtherGridHeights() {
+        val a = tile("a", TileSize.SMALL).copy(startBand = 0, startColumn = 1, startRow = 0, startGridRows = 4)
+        val b = tile("b", TileSize.SMALL).copy(startBand = 0, startColumn = 0, startRow = 0, startGridRows = 4)
+        val saved = commitStartTileLayout(listOf(a, b), 4)
+        assertEquals(listOf("b", "a"), saved.map { it.id })
+        assertEquals(listOf("b", "a"), packStartTiles(saved, 8).tiles.map { it.tile.id })
+    }
+
     private fun assertBandGeometryIsValid(layout: PackedStartTiles) {
         layout.bands.forEach { band ->
             assertTrue("${band.key} must have positive columns", band.columns > 0)

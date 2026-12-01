@@ -44,6 +44,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.flivoro.tile8auncher.data.AppsRepository
 import com.flivoro.tile8auncher.data.TileModel
 import com.flivoro.tile8auncher.data.TileSize
+import com.flivoro.tile8auncher.ui.start.trailingStartPin
 import com.flivoro.tile8auncher.ui.theme.WindowsTypography
 
 object LauncherWidgetHost {
@@ -361,7 +362,7 @@ class WidgetPickerActivity : ComponentActivity() {
         val title = runCatching { info.loadLabel(packageManager) }.getOrNull()
             ?.takeIf(String::isNotBlank) ?: "Widget"
         LauncherFeatureStore.setWidgetStackIds(this, tileId, listOf(allocatedId))
-        current += TileModel(
+        current += trailingStartPin(current, TileModel(
             id = tileId,
             title = title,
             packageName = null,
@@ -370,7 +371,7 @@ class WidgetPickerActivity : ComponentActivity() {
             iconGlyph = "app",
             groupName = "Widgets",
             order = current.size,
-        )
+        ))
         repo.savePinnedTiles(current)
         LauncherFeatureRuntime.notifyPinnedTilesChanged()
         setResult(

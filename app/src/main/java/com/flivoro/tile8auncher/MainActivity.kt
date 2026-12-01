@@ -91,6 +91,7 @@ import com.flivoro.tile8auncher.ui.dialogs.CustomizeTileDialog
 import com.flivoro.tile8auncher.ui.dialogs.PinAppsDialog
 import com.flivoro.tile8auncher.ui.dialogs.PowerDialog
 import com.flivoro.tile8auncher.ui.start.StartScreen
+import com.flivoro.tile8auncher.ui.start.trailingStartPin
 import com.flivoro.tile8auncher.ui.theme.WindowsColors
 import com.flivoro.tile8auncher.ui.theme.toTileColor
 import kotlinx.coroutines.Dispatchers
@@ -580,7 +581,7 @@ fun Tile8LauncherApp(
         if (automatic != null) {
             val index = tiles.indexOfFirst { it.id == tile.id }
             if (index >= 0) {
-                val updated = tile.copy(
+                val updated = tiles[index].copy(
                     packageName = automatic.packageName,
                     activityName = automatic.activityName,
                 )
@@ -628,7 +629,7 @@ fun Tile8LauncherApp(
             size = TileSize.MEDIUM,
             order = tiles.size,
         )
-        tiles.add(newTile)
+        tiles.add(trailingStartPin(tiles, newTile))
         appsRepository.savePinnedTiles(tiles.toList())
 
         if (cachedAccent == null) {
@@ -637,7 +638,7 @@ fun Tile8LauncherApp(
                     appsRepository.loadAppAccentColor(app.packageName)
                 }
                 val index = tiles.indexOfFirst { it.id == tileId }
-                if (index >= 0 && tiles[index].colorValue != accent) {
+                if (index >= 0 && tiles[index].usesAppAccent && tiles[index].colorValue != accent) {
                     tiles[index] = tiles[index].copy(colorValue = accent)
                     appsRepository.savePinnedTiles(tiles.toList())
                 }
@@ -1036,11 +1037,13 @@ fun Tile8LauncherApp(
                     onResize = { newSize ->
                         val index = tiles.indexOfFirst { it.id == tile.id }
                         if (index != -1) {
-                            tiles[index] = tile.copy(
+                            tiles[index] = tiles[index].copy(
                                 size = newSize,
                                 startBand = null,
                                 startColumn = null,
                                 startRow = null,
+                                startGridRows = null,
+                                appendToStart = false,
                             )
                             appsRepository.savePinnedTiles(tiles.toList())
                         }
@@ -1049,7 +1052,7 @@ fun Tile8LauncherApp(
                     onColorChange = { newColor ->
                         val index = tiles.indexOfFirst { it.id == tile.id }
                         if (index != -1) {
-                            tiles[index] = tile.copy(
+                            tiles[index] = tiles[index].copy(
                                 colorValue = newColor,
                                 usesAppAccent = false,
                             )

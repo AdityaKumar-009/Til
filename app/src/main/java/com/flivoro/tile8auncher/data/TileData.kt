@@ -54,6 +54,10 @@ data class TileModel(
     val startRow: Int? = null,
     /** Stable Windows Start group identity; the visible [groupName] may be empty or duplicated. */
     val groupId: String = "",
+    /** Grid height that owned the saved snap position; null is a legacy unqualified anchor. */
+    val startGridRows: Int? = null,
+    /** A fresh pin belongs at the trailing edge, not in a hole in an earlier band. */
+    val appendToStart: Boolean = false,
 )
 
 @Immutable
