@@ -1460,6 +1460,7 @@ fun Tile8LauncherApp(
                         onUninstallApp = { onUninstallApp(it) },
                         onVisiblePageChanged = onPhonePageChanged,
                         onWallpaperScrollOffsetChanged = { phoneWallpaperScrollPx = it },
+                        wallpaperParallaxEnabled = wallpaperParallaxEnabled,
                         onSharedPinsChanged = { order ->
                             val updated = SharedStartWorkspace.tilesForPhoneOrder(context,
                                 launcherMode, order, tiles.toList(), categorizedApps.flatMap(AppSection::apps))

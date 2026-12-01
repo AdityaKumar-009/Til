@@ -59,6 +59,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import com.flivoro.tile8auncher.ui.components.LocalTileWallpaperRedraw
+import com.flivoro.tile8auncher.ui.components.LocalTileWallpaperOffset
+import com.flivoro.tile8auncher.ui.components.WallpaperParallax
 import com.flivoro.tile8auncher.ui.components.LocalTileWallpaperPageSpace
 import com.flivoro.tile8auncher.ui.components.TileWallpaperPageSpace
 import com.flivoro.tile8auncher.ui.components.LocalStoryLaunchScene
@@ -418,6 +420,7 @@ fun PhoneLauncherSurface(
     preparedRecentApps: List<AppInfo>? = null,
     onSharedPinsChanged: ((List<String>) -> Unit)? = null,
     onWallpaperScrollOffsetChanged: (Float) -> Unit = {},
+    wallpaperParallaxEnabled: Boolean = appsRepository.getWallpaperParallaxEnabled(),
 ) {
     var classicHomeTap by remember(mode) { mutableStateOf(0) }
     var classicHomeEntrance by remember(mode) { mutableStateOf(-1) }
@@ -1036,6 +1039,18 @@ fun PhoneLauncherSurface(
         }
     }
 
+    // This is one live track for finger drag, release and settled page.
+    // The shader receives a fraction of the same signed displacement,
+    // never a second animation clock or a separate per-tile translation.
+    fun panoramaProgress(): Float = if (suppressReturnPaneTransition && isClassicPhone) 0f
+        else classicDragPosition ?: classicReleasePosition ?: classicPanorama.value
+    fun startPageX(): Int = (-paneBounds.width * panoramaProgress()).roundToInt()
+    val inheritedPhotoOffset = LocalTileWallpaperOffset.current
+    val swipePhotoOffset: () -> Offset = {
+        inheritedPhotoOffset() + WallpaperParallax.panoramaOffset(
+            wallpaperParallaxEnabled, startPageX().toFloat())
+    }
+
     Box(Modifier.fillMaxSize().background(Color.Black)
         .testTag("phone-navigation-state")
         .semantics { stateDescription = motionHomeRequest.toString() }
@@ -1045,13 +1060,15 @@ fun PhoneLauncherSurface(
                 alpha = (if (exitUsesMobile) mobileWallpaperAlpha() else 1f) *
                     (1f - borrowedDesktopRetreat().coerceIn(0f, 1f))
             }) {
-                // Full-screen and tile-picture share the same scroll-driven plane.
-                com.flivoro.tile8auncher.ui.components.PhoneTilePicture(
-                    modifier = Modifier.fillMaxSize(),
-                    wallpaperStyle = wallpaperStyle,
-                    tileLeftPx = 0f, tileTopPx = 0f,
-                    gridWidthPx = 1f, gridHeightPx = 1f,
-                )
+                // Full-screen and tile-picture share the same two-axis plane.
+                CompositionLocalProvider(LocalTileWallpaperOffset provides swipePhotoOffset) {
+                    com.flivoro.tile8auncher.ui.components.PhoneTilePicture(
+                        modifier = Modifier.fillMaxSize(),
+                        wallpaperStyle = wallpaperStyle,
+                        tileLeftPx = 0f, tileTopPx = 0f,
+                        gridWidthPx = 1f, gridHeightPx = 1f,
+                    )
+                }
                 if (isTen) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .28f)))
             }
         }
@@ -1081,9 +1098,6 @@ fun PhoneLauncherSurface(
             // Both pages and the photo shader sample the same live position.
             // In photo mode, placement (not a cached GPU translation) moves
             // the pane, so the tile coordinates and mask advance together.
-            fun panoramaProgress(): Float = if (suppressReturnPaneTransition && isClassicPhone) 0f
-                else classicDragPosition ?: classicReleasePosition ?: classicPanorama.value
-            fun startPageX(): Int = (-paneBounds.width * panoramaProgress()).roundToInt()
             fun appsPageX(): Int {
                 val homeTurnRunning = storyScene == null && classicForwardEntranceActive &&
                     !showApps && motionClock.value < duration
@@ -1126,6 +1140,7 @@ fun PhoneLauncherSurface(
                     CompositionLocalProvider(
                         LocalTileWallpaperPageSpace provides
                             photoPageSpace.takeIf { effectiveTilePictureMode },
+                        LocalTileWallpaperOffset provides swipePhotoOffset,
                         LocalTileWallpaperRedraw provides {
                             inheritedPhotoRedraw()
                             panoramaProgress()

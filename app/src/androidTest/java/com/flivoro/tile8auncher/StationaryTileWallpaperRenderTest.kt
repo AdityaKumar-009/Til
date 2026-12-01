@@ -34,6 +34,8 @@ import com.flivoro.tile8auncher.ui.components.TileWallpaperPageSpace
 import com.flivoro.tile8auncher.ui.components.LocalTileWallpaperPageSpace
 import com.flivoro.tile8auncher.ui.phone.panoramaPagePlacement
 import com.flivoro.tile8auncher.ui.components.LocalTileWallpaperRedraw
+import com.flivoro.tile8auncher.ui.components.LocalTileWallpaperOffset
+import com.flivoro.tile8auncher.ui.components.WallpaperParallax
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.flivoro.tile8auncher.ui.components.LauncherImageCache
@@ -213,7 +215,13 @@ class StationaryTileWallpaperRenderTest {
         }
     }
 
-    @Test fun horizontalPanoramaKeepsPhotoInsideMovingTileAndFixedInWindow() {
+    @Test fun horizontalPanoramaKeepsPhotoInsideMovingTileAndFixedInWindow() =
+        verifyHorizontalPanorama(false)
+
+    @Test fun horizontalPanoramaParallaxMovesPhotoAtOneFifthPageSpeed() =
+        verifyHorizontalPanorama(true)
+
+    private fun verifyHorizontalPanorama(parallax: Boolean) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         StartPersonalization.ensureLoaded(context)
         val previousUri = StartPersonalization.customWallpaperUri
@@ -259,6 +267,10 @@ class StationaryTileWallpaperRenderTest {
                             }) {
                             CompositionLocalProvider(
                                 LocalTileWallpaperPageSpace provides pageSpace,
+                                LocalTileWallpaperOffset provides {
+                                    WallpaperParallax.panoramaOffset(parallax,
+                                        (-viewportWidth * position.floatValue).roundToInt().toFloat())
+                                },
                                 LocalTileWallpaperRedraw provides { position.floatValue; Unit },
                             ) {
                                 Box(Modifier.offset(x = width * .35f, y = height * .25f)
@@ -291,14 +303,19 @@ class StationaryTileWallpaperRenderTest {
                 val left = maxOf(0f, .35f - fraction)
                 val right = .85f - fraction
                 val x = (frame.width * (left + right) * .5f).roundToInt()
-                val expected = baseline.getPixel(x, y)
+                // A leftward image translation means this mask reveals the
+                // pixel originally to its right. The mask itself is unchanged.
+                val originalX = if (parallax) (x - WallpaperParallax.panoramaOffset(
+                    true, (-frame.width * fraction).roundToInt().toFloat()).x).roundToInt()
+                    else x
+                val expected = baseline.getPixel(originalX.coerceIn(0, baseline.width - 1), y)
                 val actual = frame.getPixel(x, y)
                 val error = maxOf(
                     abs(android.graphics.Color.red(expected) - android.graphics.Color.red(actual)),
                     abs(android.graphics.Color.green(expected) - android.graphics.Color.green(actual)),
                     abs(android.graphics.Color.blue(expected) - android.graphics.Color.blue(actual)),
                 )
-                assertTrue("photo shifted with panorama at $fraction (error $error)", error <= 12)
+                assertTrue("incorrect wallpaper phase at $fraction, parallax=$parallax (error $error)", error <= 12)
             }
         } finally {
             compose.runOnIdle { StartPersonalization.setCustomWallpaperUri(context, previousUri) }

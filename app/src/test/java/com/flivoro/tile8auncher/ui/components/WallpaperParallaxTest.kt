@@ -7,6 +7,31 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WallpaperParallaxTest {
+    @Test fun panoramaWallpaperTracksTheSameDirectionAtOneFifthSpeed() {
+        for (width in listOf(360f, 1080f, 2400f)) {
+            var previous = Offset.Zero
+            for (step in 0..100) {
+                val displacement = -width * step / 100f
+                val actual = WallpaperParallax.panoramaOffset(true, displacement)
+                assertEquals(displacement * .20f, actual.x, .001f)
+                assertEquals(0f, actual.y, 0f)
+                assertTrue(actual.x <= previous.x)
+                assertEquals(Offset.Zero, WallpaperParallax.panoramaOffset(false, displacement))
+                val bothAxes = actual + WallpaperParallax.tilePlaneOffset(true, 1000f, true)
+                assertEquals(actual.x, bothAxes.x, 0f)
+                assertEquals(-80f, bothAxes.y, 0f)
+                previous = actual
+            }
+            // Reversing the swipe retraces exactly the same path.
+            for (step in 100 downTo 0) {
+                assertEquals(-width * step / 100f * .20f,
+                    WallpaperParallax.panoramaOffset(true, -width * step / 100f).x, .001f)
+            }
+        }
+        assertEquals(Offset(20f, 0f), WallpaperParallax.panoramaOffset(true, 100f))
+        assertEquals(Offset.Zero, WallpaperParallax.panoramaOffset(true, Float.NaN))
+    }
+
     @Test fun phoneParallaxMovesOnlyVerticallyAndHonorsTheToggle() {
         assertEquals(Offset(0f, -80f), WallpaperParallax.tilePlaneOffset(true, 1000f, true))
         assertEquals(Offset.Zero, WallpaperParallax.tilePlaneOffset(false, 1000f, true))
