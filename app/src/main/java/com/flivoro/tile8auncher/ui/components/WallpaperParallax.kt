@@ -18,7 +18,7 @@ internal object WallpaperParallax {
     // Follow 80% of the phone page's horizontal travel while preserving a
     // 20% relative depth difference. Vertical scrolling retains IMAGE_RATE.
     const val PANORAMA_RATE = .80f
-    const val PANORAMA_DIM_ALPHA = .22f
+    const val PANORAMA_DIM_ALPHA = .40f
 
     /** Extra black scrim on full-screen wallpaper, driven by the live page. */
     fun panoramaDimAlpha(progress: Float): Float =
