@@ -70,13 +70,20 @@ class PhoneHomeScrollTest {
             compose.mainClock.advanceTimeBy(100)
             compose.waitForIdle()
             assertTrue("HOME must animate rather than snap", position.get() in 1 until before)
-            repeat(3) {
+            // Keep pressing HOME throughout the original animation window.
+            // A restart-on-press implementation cannot finish within this deadline.
+            var previousOffset = position.get()
+            repeat(7) {
                 compose.runOnIdle { request.intValue++ }
-                compose.mainClock.advanceTimeBy(32)
+                compose.mainClock.advanceTimeBy(80)
+                compose.waitForIdle()
+                assertTrue("HOME animation must not move away from zero",
+                    position.get() <= previousOffset)
+                previousOffset = position.get()
             }
-            compose.mainClock.advanceTimeBy(850)
+            compose.mainClock.advanceTimeBy(100)
             compose.waitForIdle()
-            assertEquals("Repeated HOME must reach the true origin", 0, position.get())
+            assertEquals("Repeated HOME must finish within the original duration", 0, position.get())
             compose.runOnIdle { request.intValue++ }
             compose.mainClock.advanceTimeBy(350)
             compose.waitForIdle()

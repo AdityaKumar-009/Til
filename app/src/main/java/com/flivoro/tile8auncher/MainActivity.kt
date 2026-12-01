@@ -49,6 +49,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.withFrameNanos
@@ -125,6 +126,8 @@ import com.flivoro.tile8auncher.ui.dialogs.PowerDialog
 import com.flivoro.tile8auncher.ui.start.StartScreen
 import com.flivoro.tile8auncher.ui.theme.WindowsColors
 import com.flivoro.tile8auncher.ui.theme.toTileColor
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -1368,25 +1371,33 @@ fun Tile8LauncherApp(
             returnToStart(animate = !completedHomeReturn)
         }
     }
-    // Both Home routes must reset Start. Key by the actual generation, not
-    // a pending Boolean: a fresh press must be able to retry a cancelled scroll.
+    // A single sequential collector coalesces both Home routes. New presses
+    // update the desired generation without cancelling a running animation.
     val desktopHomeScrollGeneration = homeRequest + homeScrollRequest
+    val latestDesktopHomeScrollGeneration by rememberUpdatedState(desktopHomeScrollGeneration)
     var handledDesktopHomeScroll by remember(launcherMode) {
         mutableIntStateOf(desktopHomeScrollGeneration)
     }
-    LaunchedEffect(launcherMode, desktopHomeScrollGeneration, entranceReady, currentScreen,
+    LaunchedEffect(launcherMode, entranceReady, currentScreen,
         activeInAppTile, flipState.isRunning, tilesLoaded) {
         if (launcherMode != LauncherUiMode.DESKTOP ||
-            desktopHomeScrollGeneration == handledDesktopHomeScroll ||
             !entranceReady || !tilesLoaded || currentScreen != LauncherScreen.START ||
             activeInAppTile != null || flipState.isRunning) return@LaunchedEffect
-        if (startScroll.firstVisibleItemIndex != 0 || startScroll.firstVisibleItemScrollOffset != 0 ||
-            startScroll.isScrollInProgress) {
-            startScroll.animateScrollToItem(0, 0)
-        }
-        // Never acknowledge from finally: cancellation leaves the request pending.
-        if (startScroll.firstVisibleItemIndex == 0 && startScroll.firstVisibleItemScrollOffset == 0) {
-            handledDesktopHomeScroll = desktopHomeScrollGeneration
+        snapshotFlow { latestDesktopHomeScrollGeneration }.collect { request ->
+            if (request == handledDesktopHomeScroll) return@collect
+            if (startScroll.firstVisibleItemIndex != 0 || startScroll.firstVisibleItemScrollOffset != 0 ||
+                startScroll.isScrollInProgress) {
+                // Isolate scroll-mutation cancellation from the collector itself,
+                // so a subsequent press can retry after a gesture/fling interrupts.
+                coroutineScope {
+                    launch { startScroll.animateScrollToItem(0, 0) }.join()
+                }
+            }
+            // Only acknowledge on arrival, including all presses during the trip.
+            if (startScroll.firstVisibleItemIndex == 0 && startScroll.firstVisibleItemScrollOffset == 0 &&
+                !startScroll.isScrollInProgress) {
+                handledDesktopHomeScroll = latestDesktopHomeScrollGeneration
+            }
         }
     }
     LaunchedEffect(flipState.isRunning) {

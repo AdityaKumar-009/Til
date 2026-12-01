@@ -148,6 +148,7 @@ import com.flivoro.tile8auncher.ui.components.elasticVerticalScroll
 import com.flivoro.tile8auncher.ui.components.rememberAppIcon
 import com.flivoro.tile8auncher.ui.theme.WindowsColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collect
@@ -557,23 +558,32 @@ fun PhoneLauncherSurface(
         mutableStateOf<Map<String, Int>>(emptyMap())
     }
     val startScroll = rememberScrollState()
-    // Home may be routed through the ordinary navigation event or the
-    // already-visible Start event. Handle both, without touching mode state.
+    // Sequential collection, NOT collectLatest or a generation-keyed effect.
+    // While scrolling, all additional Home presses share the first animation.
     val homeScrollGeneration = homeRequest + homeScrollRequest
+    val latestHomeScrollGeneration by rememberUpdatedState(homeScrollGeneration)
     var handledHomeScroll by remember(mode) { mutableIntStateOf(homeScrollGeneration) }
-    LaunchedEffect(mode, homeScrollGeneration, showApps, interactionEnabled, isLaunching) {
-        if (homeScrollGeneration == handledHomeScroll || showApps ||
-            !interactionEnabled || isLaunching) return@LaunchedEffect
-        if (startScroll.value != 0 || startScroll.isScrollInProgress) {
-            // Preserve the native animated return and its wallpaper tracking.
-            val durationMs = (300 + startScroll.value / densityScale / 8f)
-                .roundToInt().coerceIn(300, 650)
-            startScroll.animateScrollTo(0, tween(durationMs,
-                easing = androidx.compose.animation.core.FastOutSlowInEasing))
+    LaunchedEffect(mode, showApps, interactionEnabled, isLaunching) {
+        if (showApps || !interactionEnabled || isLaunching) return@LaunchedEffect
+        snapshotFlow { latestHomeScrollGeneration }.collect { request ->
+            if (request == handledHomeScroll) return@collect
+            if (startScroll.value != 0 || startScroll.isScrollInProgress) {
+                // Preserve the initial duration/easing, even if Home is spammed.
+                val durationMs = (300 + startScroll.value / densityScale / 8f)
+                    .roundToInt().coerceIn(300, 650)
+                coroutineScope {
+                    launch {
+                        startScroll.animateScrollTo(0, tween(durationMs,
+                            easing = androidx.compose.animation.core.FastOutSlowInEasing))
+                    }.join()
+                }
+            }
+            // A gesture may cancel the child animation; the collector survives
+            // and can retry on another press. Mode/gate cancellation still ends it.
+            if (startScroll.value == 0 && !startScroll.isScrollInProgress) {
+                handledHomeScroll = latestHomeScrollGeneration
+            }
         }
-        // Only a real arrival consumes this event. A later Home press or
-        // interaction-gate change can retry; disposal cancels the old mode's job.
-        if (startScroll.value == 0) handledHomeScroll = homeScrollGeneration
     }
     val latestWallpaperScrollCallback by rememberUpdatedState(onWallpaperScrollOffsetChanged)
     LaunchedEffect(startScroll) {
