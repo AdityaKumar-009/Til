@@ -1368,21 +1368,25 @@ fun Tile8LauncherApp(
             returnToStart(animate = !completedHomeReturn)
         }
     }
-    // Repeated presses while returning to index zero share one in-flight
-    // scroll. At zero this is a no-op, never an entrance replay.
-    var handledDesktopHomeScroll by remember(launcherMode) { mutableIntStateOf(homeScrollRequest) }
-    val latestHomeScrollRequest by rememberUpdatedState(homeScrollRequest)
-    val desktopHomeScrollPending = homeScrollRequest != handledDesktopHomeScroll
-    LaunchedEffect(launcherMode, desktopHomeScrollPending, entranceReady, currentScreen,
+    // Both Home routes must reset Start. Key by the actual generation, not
+    // a pending Boolean: a fresh press must be able to retry a cancelled scroll.
+    val desktopHomeScrollGeneration = homeRequest + homeScrollRequest
+    var handledDesktopHomeScroll by remember(launcherMode) {
+        mutableIntStateOf(desktopHomeScrollGeneration)
+    }
+    LaunchedEffect(launcherMode, desktopHomeScrollGeneration, entranceReady, currentScreen,
         activeInAppTile, flipState.isRunning, tilesLoaded) {
-        if (launcherMode != LauncherUiMode.DESKTOP || !desktopHomeScrollPending ||
+        if (launcherMode != LauncherUiMode.DESKTOP ||
+            desktopHomeScrollGeneration == handledDesktopHomeScroll ||
             !entranceReady || !tilesLoaded || currentScreen != LauncherScreen.START ||
             activeInAppTile != null || flipState.isRunning) return@LaunchedEffect
-        try {
-            if (startScroll.firstVisibleItemIndex != 0 || startScroll.firstVisibleItemScrollOffset != 0)
-                startScroll.animateScrollToItem(0, 0)
-        } finally {
-            handledDesktopHomeScroll = latestHomeScrollRequest
+        if (startScroll.firstVisibleItemIndex != 0 || startScroll.firstVisibleItemScrollOffset != 0 ||
+            startScroll.isScrollInProgress) {
+            startScroll.animateScrollToItem(0, 0)
+        }
+        // Never acknowledge from finally: cancellation leaves the request pending.
+        if (startScroll.firstVisibleItemIndex == 0 && startScroll.firstVisibleItemScrollOffset == 0) {
+            handledDesktopHomeScroll = desktopHomeScrollGeneration
         }
     }
     LaunchedEffect(flipState.isRunning) {

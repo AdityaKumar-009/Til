@@ -2,6 +2,7 @@ package com.flivoro.tile8auncher
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
@@ -39,6 +40,8 @@ class PhoneHomeScrollTest {
         PhoneLayoutStore.saveOrder(context, mode, tiles.map { it.id })
         LauncherFeatureStore.setPhoneSmallColumns(context, mode, 4)
         val request = mutableIntStateOf(0)
+        val navigationRequest = mutableIntStateOf(0)
+        val enabled = mutableStateOf(true)
         val position = AtomicInteger(0)
         val repo = AppsRepository(context)
         try {
@@ -46,8 +49,8 @@ class PhoneHomeScrollTest {
             compose.setContent {
                 MaterialTheme {
                     PhoneLauncherSurface(mode = mode, tiles = tiles, sections = emptyList(),
-                        appsRepository = repo, homeRequest = 0, entranceRequest = 0,
-                        launchingTileId = null, isLaunching = false, interactionEnabled = true,
+                        appsRepository = repo, homeRequest = navigationRequest.intValue, entranceRequest = 0,
+                        launchingTileId = null, isLaunching = false, interactionEnabled = enabled.value,
                         wallpaperStyle = 0, homeScrollRequest = request.intValue,
                         onWallpaperScrollOffsetChanged = { position.set(it.toInt()) },
                         onLaunch = { _, _, _ -> }, onExitFinished = {},
@@ -78,6 +81,45 @@ class PhoneHomeScrollTest {
             compose.mainClock.advanceTimeBy(350)
             compose.waitForIdle()
             assertEquals("HOME at origin must remain settled", 0, position.get())
+
+            fun scrollAway() {
+                compose.onRoot().performTouchInput {
+                    swipe(Offset(width * .5f, height * .8f),
+                        Offset(width * .5f, height * .25f), 500)
+                }
+                compose.mainClock.advanceTimeBy(1800)
+                compose.waitForIdle()
+                assertTrue("Fixture must be scrolled again", position.get() > 100)
+            }
+
+            // Exercise the ordinary Home route, not just the settled-Start route.
+            scrollAway()
+            compose.runOnIdle { navigationRequest.intValue++ }
+            compose.mainClock.advanceTimeBy(1500)
+            compose.waitForIdle()
+            assertEquals("Ordinary HOME must also reset the offset", 0, position.get())
+
+            // A cancelled request must remain pending when the interaction gate
+            // reopens, even without a second Home press.
+            scrollAway()
+            compose.runOnIdle { request.intValue++ }
+            compose.mainClock.advanceTimeBy(64)
+            compose.runOnIdle { enabled.value = false }
+            compose.mainClock.advanceTimeBy(100)
+            compose.waitForIdle()
+            assertTrue("Interrupted animation must still be scrolled", position.get() > 0)
+            compose.runOnIdle { enabled.value = true }
+            compose.mainClock.advanceTimeBy(1000)
+            compose.waitForIdle()
+            assertEquals("Interrupted HOME must retry on readiness", 0, position.get())
+
+            repeat(3) {
+                scrollAway()
+                compose.runOnIdle { request.intValue++ }
+                compose.mainClock.advanceTimeBy(850)
+                compose.waitForIdle()
+                assertEquals("Later HOME requests must keep working", 0, position.get())
+            }
         } finally {
             PhoneLayoutStore.saveOrder(context, mode, oldOrder)
         }

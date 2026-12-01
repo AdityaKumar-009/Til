@@ -557,24 +557,23 @@ fun PhoneLauncherSurface(
         mutableStateOf<Map<String, Int>>(emptyMap())
     }
     val startScroll = rememberScrollState()
-    var handledHomeScroll by remember(mode) { mutableIntStateOf(homeScrollRequest) }
-    val latestHomeScrollRequest by rememberUpdatedState(homeScrollRequest)
-    val homeScrollPending = homeScrollRequest != handledHomeScroll
-    LaunchedEffect(mode, homeScrollPending, showApps, interactionEnabled, isLaunching) {
-        if (!homeScrollPending || showApps || !interactionEnabled || isLaunching)
-            return@LaunchedEffect
-        try {
-            if (startScroll.value != 0) {
-                // Longer distances receive a slightly longer ease-out. The
-                // native scroll state drives both tile motion and parallax.
-                val durationMs = (300 + startScroll.value / densityScale / 8f)
-                    .roundToInt().coerceIn(300, 650)
-                startScroll.animateScrollTo(0, tween(durationMs,
-                    easing = androidx.compose.animation.core.FastOutSlowInEasing))
-            }
-        } finally {
-            handledHomeScroll = latestHomeScrollRequest
+    // Home may be routed through the ordinary navigation event or the
+    // already-visible Start event. Handle both, without touching mode state.
+    val homeScrollGeneration = homeRequest + homeScrollRequest
+    var handledHomeScroll by remember(mode) { mutableIntStateOf(homeScrollGeneration) }
+    LaunchedEffect(mode, homeScrollGeneration, showApps, interactionEnabled, isLaunching) {
+        if (homeScrollGeneration == handledHomeScroll || showApps ||
+            !interactionEnabled || isLaunching) return@LaunchedEffect
+        if (startScroll.value != 0 || startScroll.isScrollInProgress) {
+            // Preserve the native animated return and its wallpaper tracking.
+            val durationMs = (300 + startScroll.value / densityScale / 8f)
+                .roundToInt().coerceIn(300, 650)
+            startScroll.animateScrollTo(0, tween(durationMs,
+                easing = androidx.compose.animation.core.FastOutSlowInEasing))
         }
+        // Only a real arrival consumes this event. A later Home press or
+        // interaction-gate change can retry; disposal cancels the old mode's job.
+        if (startScroll.value == 0) handledHomeScroll = homeScrollGeneration
     }
     val latestWallpaperScrollCallback by rememberUpdatedState(onWallpaperScrollOffsetChanged)
     LaunchedEffect(startScroll) {
