@@ -35,6 +35,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.rememberLazyListState
+import com.flivoro.tile8auncher.ui.components.awaitHomeScrollOrigin
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
@@ -153,6 +154,7 @@ class MainActivity : ComponentActivity() {
     private var activeInAppTile by mutableStateOf<TileModel?>(null)
     private var homeRequest by mutableIntStateOf(0)
     private var homeScrollRequest by mutableIntStateOf(0)
+    private var acknowledgedHomeScrollRequest by mutableIntStateOf(0)
     private var completedHomeRequest by mutableIntStateOf(-1)
     private var entranceRequest by mutableIntStateOf(0)
     private var entranceKind by mutableStateOf(StartEntranceKind.STARTUP)
@@ -236,6 +238,8 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalFoundationApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        homeScrollRequest = savedInstanceState?.getInt("homeScrollRequest") ?: 0
+        acknowledgedHomeScrollRequest = savedInstanceState?.getInt("acknowledgedHomeScrollRequest") ?: 0
         suppressLauncherTransitions()
 
         enableEdgeToEdge(
@@ -287,6 +291,10 @@ class MainActivity : ComponentActivity() {
                     activeInAppTile = activeInAppTile,
                     homeRequest = homeRequest,
                     homeScrollRequest = homeScrollRequest,
+                    acknowledgedHomeScrollRequest = acknowledgedHomeScrollRequest,
+                    onHomeScrollCompleted = { request ->
+                        acknowledgedHomeScrollRequest = request
+                    },
                     completedHomeRequest = completedHomeRequest,
                     entranceRequest = entranceRequest,
                     entranceKind = entranceKind,
@@ -560,6 +568,12 @@ class MainActivity : ComponentActivity() {
         scheduleVisibleProbe()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putInt("homeScrollRequest", homeScrollRequest)
+        outState.putInt("acknowledgedHomeScrollRequest", acknowledgedHomeScrollRequest)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -569,6 +583,9 @@ class MainActivity : ComponentActivity() {
             // presented. Even redundant HOME requests check the actual window.
             scheduleVisibleProbe()
             entranceRecovery.recheck()
+            // Scroll intent is independent of the launch/resume route. Queue it even when
+            // Android delivers HOME between pause/resume or before the new pane is composed.
+            homeScrollRequest++
             if (completedHomeAwaitingResume) return
             when (currentHomeLaunchAction()) {
                 HomeLaunchAction.REVERSE_UNFINISHED -> {
@@ -591,7 +608,6 @@ class MainActivity : ComponentActivity() {
                     startupEntrancePending, launcherStopped,
                     classicExternalAppLaunched || mobileExternalAppLaunched || desktopExternalAppLaunched,
                 )) {
-                homeScrollRequest++
                 return
             }
             phoneResumeUsesBackMotion = false
@@ -1054,6 +1070,8 @@ fun Tile8LauncherApp(
     entranceReady: Boolean = true,
     launchHandoffPending: Boolean = false,
     recoveredEntrance: Boolean = false,
+    acknowledgedHomeScrollRequest: Int = 0,
+    onHomeScrollCompleted: (Int) -> Unit = {},
 ) {
     val completedHomeReturn = completedHomeRequest >= 0 && completedHomeRequest == homeRequest
     var currentScreen by rememberSaveable { mutableStateOf(LauncherScreen.START) }
@@ -1370,20 +1388,29 @@ fun Tile8LauncherApp(
     }
     // Repeated presses while returning to index zero share one in-flight
     // scroll. At zero this is a no-op, never an entrance replay.
-    var handledDesktopHomeScroll by remember(launcherMode) { mutableIntStateOf(homeScrollRequest) }
+    var handledDesktopHomeScroll by remember(launcherMode) {
+        mutableIntStateOf(acknowledgedHomeScrollRequest)
+    }
     val latestHomeScrollRequest by rememberUpdatedState(homeScrollRequest)
+    val latestHomeScrollCompleted by rememberUpdatedState(onHomeScrollCompleted)
     val desktopHomeScrollPending = homeScrollRequest != handledDesktopHomeScroll
     LaunchedEffect(launcherMode, desktopHomeScrollPending, entranceReady, currentScreen,
         activeInAppTile, flipState.isRunning, tilesLoaded) {
         if (launcherMode != LauncherUiMode.DESKTOP || !desktopHomeScrollPending ||
-            !entranceReady || !tilesLoaded || currentScreen != LauncherScreen.START ||
-            activeInAppTile != null || flipState.isRunning) return@LaunchedEffect
-        try {
-            if (startScroll.firstVisibleItemIndex != 0 || startScroll.firstVisibleItemScrollOffset != 0)
-                startScroll.animateScrollToItem(0, 0)
-        } finally {
-            handledDesktopHomeScroll = latestHomeScrollRequest
+            !entranceReady || !tilesLoaded || activeInAppTile != null || flipState.isRunning)
+            return@LaunchedEffect
+        if (currentScreen != LauncherScreen.START) {
+            returnToStart()
+            return@LaunchedEffect
         }
+        awaitHomeScrollOrigin(
+            atOrigin = { startScroll.firstVisibleItemIndex == 0 && startScroll.firstVisibleItemScrollOffset == 0 },
+            isScrolling = { startScroll.isScrollInProgress },
+            animateToOrigin = { startScroll.animateScrollToItem(0, 0) },
+        )
+        // Cancellation is not completion. Only consume the latest request after a real settle.
+        handledDesktopHomeScroll = latestHomeScrollRequest
+        latestHomeScrollCompleted(handledDesktopHomeScroll)
     }
     LaunchedEffect(flipState.isRunning) {
         if (flipState.isRunning) showCharms = false
@@ -1602,6 +1629,8 @@ fun Tile8LauncherApp(
                         preparedRecentApps = null,
                         homeRequest = homeRequest,
                         homeScrollRequest = homeScrollRequest,
+                        acknowledgedHomeScrollRequest = acknowledgedHomeScrollRequest,
+                        onHomeScrollCompleted = onHomeScrollCompleted,
                         entranceRequest = startEntranceRequest,
                         skipEntranceForRecovery = skipRecoveredEntrance,
                         launchingTileId = if (phoneLaunchActive)
