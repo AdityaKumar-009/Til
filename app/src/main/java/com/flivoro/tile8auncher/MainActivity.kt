@@ -65,6 +65,7 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.testTag
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import com.flivoro.tile8auncher.data.AppsRepository
@@ -284,7 +285,13 @@ class MainActivity : ComponentActivity() {
         setContent {
             CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
                 val launchSnapshot = flipState
+                val modeRevision = LauncherFeatureRuntime.launcherModeRevision
+                val renderedMode = remember(modeRevision) { LauncherFeatureStore.launcherUiMode(this@MainActivity) }
                 key(surfaceRecoveryEpoch) {
+                // A skin change is a different renderer, not an update to the old renderer.
+                // Keep only each mode's saveable state, never its Compose slots or jobs.
+                val modeStates = rememberSaveableStateHolder()
+                modeStates.SaveableStateProvider(renderedMode.name) {
                 Tile8LauncherApp(
                     appsRepository = appsRepository,
                     flipState = launchSnapshot,
@@ -293,8 +300,11 @@ class MainActivity : ComponentActivity() {
                     homeScrollRequest = homeScrollRequest,
                     acknowledgedHomeScrollRequest = acknowledgedHomeScrollRequest,
                     onHomeScrollCompleted = { request ->
-                        acknowledgedHomeScrollRequest = request
+                        if (LauncherFeatureStore.launcherUiMode(this@MainActivity) == renderedMode) {
+                            acknowledgedHomeScrollRequest = request
+                        }
                     },
+                    onSelectLauncherMode = { choice -> switchLauncherMode(choice) },
                     completedHomeRequest = completedHomeRequest,
                     entranceRequest = entranceRequest,
                     entranceKind = entranceKind,
@@ -425,10 +435,46 @@ class MainActivity : ComponentActivity() {
                     onDesktopStartSettled = { desktopStartSettled = it },
                 )
                 }
+                }
                 // Activity-owned editor survives Settings/launch surface replacement.
                 WallpaperCropEditor()
             }
         }
+    }
+
+    /**
+     * Settings mode selection retires the source scene before publishing the new renderer.
+     * This is intentionally not an app Back animation, nor an Activity/process restart.
+     */
+    private fun switchLauncherMode(choice: LauncherUiMode) {
+        if (LauncherFeatureStore.launcherUiMode(this) == choice) return
+        cancelVisibleProbe()
+        entranceHandler.removeCallbacks(motionRecovery)
+        classicPhoneResumeGeneration++
+        pendingStoryReturn = null
+        restoredStoryReturn = false
+        pendingLaunchIntent = null
+        launchHandoffPending = false
+        completedHomeAwaitingResume = false
+        homeIntentPending = false
+        pendingClassicHomeReturn = false
+        classicExternalAppLaunched = false
+        mobileExternalAppLaunched = false
+        desktopExternalAppLaunched = false
+        phoneReturnSourceTileId = null
+        phoneResumeUsesBackMotion = false
+        activeInAppTile = null
+        flipState = FlipAnimationState(isRunning = false)
+        completedHomeRequest = -1
+        phoneAllAppsVisible = false
+        desktopStartSettled = false
+        entranceKind = StartEntranceKind.RETURN
+        entranceRequest++
+        homeRequest++
+        homeScrollRequest++
+        LauncherFeatureStore.setLauncherUiMode(this, choice,
+            phoneRenderAttempted = choice != LauncherUiMode.DESKTOP)
+        scheduleVisibleProbe()
     }
 
     override fun onStop() {
@@ -1072,6 +1118,7 @@ fun Tile8LauncherApp(
     recoveredEntrance: Boolean = false,
     acknowledgedHomeScrollRequest: Int = 0,
     onHomeScrollCompleted: (Int) -> Unit = {},
+    onSelectLauncherMode: ((LauncherUiMode) -> Unit)? = null,
 ) {
     val completedHomeReturn = completedHomeRequest >= 0 && completedHomeRequest == homeRequest
     var currentScreen by rememberSaveable { mutableStateOf(LauncherScreen.START) }
@@ -1716,6 +1763,7 @@ fun Tile8LauncherApp(
                     tile = activeInAppTile,
                     appsRepository = appsRepository,
                     onClose = { closeInAppTileAndRetriggerEntrance() },
+                    onSelectLauncherMode = onSelectLauncherMode,
                     onWallpaperParallaxChanged = { wallpaperParallaxEnabled = it },
                     onWallpaperStyleChanged = { wallpaperStyle = it },
                 )
@@ -1854,6 +1902,7 @@ fun Tile8LauncherApp(
     }
 
     Box(modifier = Modifier.fillMaxSize()
+        .testTag("desktop-workspace")
         .background(androidx.compose.ui.graphics.Color.Black)
         .charmsEdgeGesture(enabled = charmsAvailable && !showCharms) { showCharms = true }
         .semantics {
@@ -2055,6 +2104,7 @@ fun Tile8LauncherApp(
                         onTriggerFlip(testTile, Rect(0f, 0f, 0f, 0f), origin)
                     },
                     onClose = { closeInAppTileAndRetriggerEntrance() },
+                    onSelectLauncherMode = onSelectLauncherMode,
                 )
             }
         }

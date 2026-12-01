@@ -69,6 +69,7 @@ fun WindowsAppView(
     onClose: () -> Unit,
     onWallpaperParallaxChanged: ((Boolean) -> Unit)? = null,
     onWallpaperStyleChanged: ((Int) -> Unit)? = null,
+    onSelectLauncherMode: ((LauncherUiMode) -> Unit)? = null,
 ) {
     val accentColor = tile.colorValue.toTileColor()
     val context = LocalContext.current
@@ -80,6 +81,7 @@ fun WindowsAppView(
             appsRepository = appsRepository,
             onWallpaperStyleChanged = onWallpaperStyleChanged,
             onWallpaperParallaxChanged = onWallpaperParallaxChanged,
+            onSelectLauncherMode = onSelectLauncherMode,
         )
         return
     }

@@ -10,6 +10,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -91,6 +93,52 @@ class LauncherModeSwitchTest {
         } finally {
             InstrumentationRegistry.getInstrumentation().runOnMainSync {
                 LauncherFeatureStore.setLauncherUiMode(context, previousMode)
+            }
+        }
+    }
+
+    @Test
+    fun desktopSettingsCanRepeatedlySwitchToEitherPhoneAndBack() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val previousMode = LauncherFeatureStore.launcherUiMode(context)
+        try {
+            compose.runOnUiThread {
+                LauncherFeatureStore.setLauncherUiMode(context, LauncherUiMode.DESKTOP)
+            }
+            fun waitForTag(tag: String) {
+                compose.waitUntil(timeoutMillis = 20_000) {
+                    compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
+                }
+                compose.waitForIdle()
+            }
+            fun choose(mode: LauncherUiMode) {
+                waitForTag("til-settings-screen")
+                compose.onNodeWithTag("launcher-style-action").performClick()
+                compose.onNodeWithTag("launcher-mode-${mode.name}").performClick()
+                waitForTag(if (mode == LauncherUiMode.DESKTOP) "desktop-workspace" else "phone-navigation-state")
+                assertEquals(mode, LauncherFeatureStore.launcherUiMode(context))
+                compose.onNodeWithTag("til-settings-screen").assertDoesNotExist()
+                assertFalse("Mode switch finished the launcher", compose.activity.isFinishing)
+                assertTrue(compose.activity.window.decorView.isAttachedToWindow)
+            }
+            for (mode in listOf(LauncherUiMode.PHONE_8, LauncherUiMode.MOBILE_10, LauncherUiMode.PHONE_8)) {
+                waitForTag("desktop-workspace")
+                compose.onNodeWithTag("desktop-workspace").performSemanticsAction(SemanticsActions.CustomActions) { actions ->
+                    assertTrue(actions.first { it.label == "Open charms" }.action())
+                }
+                compose.onNodeWithText("Settings").performClick()
+                compose.onNodeWithText("Change PC settings").performClick()
+                choose(mode)
+                waitForTag("phone-action-center-trigger")
+                compose.onNodeWithTag("phone-action-center-trigger").performClick()
+                compose.onNodeWithText("All settings").performClick()
+                choose(LauncherUiMode.DESKTOP)
+            }
+        } finally {
+            compose.runOnUiThread {
+                LauncherFeatureStore.setLauncherUiMode(context, previousMode)
+                LauncherFeatureStore.confirmPhoneRender(context)
+                LauncherFeatureStore.confirmPhoneSettings(context)
             }
         }
     }
