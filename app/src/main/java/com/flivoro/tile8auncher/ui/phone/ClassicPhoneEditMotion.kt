@@ -1,5 +1,7 @@
 package com.flivoro.tile8auncher.ui.phone
 
+import androidx.compose.ui.geometry.Offset
+import com.flivoro.tile8auncher.data.TileSize
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.floor
@@ -12,7 +14,38 @@ import kotlin.math.sin
  * Disco tileList.js samples noise at elapsedMs/(2000+hash %1000),
  * y=(hash %500) or y+1000, and multiplies by 1.5 * 10 CSS px.
  */
+internal data class ClassicStartDrag(
+    val tileId: String,
+    val sourceIndex: Int,
+    val targetIndex: Int,
+    val topLeft: Offset,
+)
+
 internal object ClassicPhoneEditMotion {
+    /** Nearest cell center including the original cell: small movements do not reorder. */
+    fun dragTarget(slots: List<PhoneTileSlot>, source: Int, travel: Offset, step: Float): Int {
+        val from = slots.getOrNull(source) ?: return source
+        if (!step.isFinite() || step <= 0f || !travel.x.isFinite() || !travel.y.isFinite()) return source
+        val x = (from.column + from.columns * .5f) * step + travel.x
+        val y = (from.row + from.rows * .5f) * step + travel.y
+        return slots.indices.minByOrNull { index ->
+            val slot = slots[index]
+            val dx = x - (slot.column + slot.columns * .5f) * step
+            val dy = y - (slot.row + slot.rows * .5f) * step
+            dx * dx + dy * dy
+        } ?: source
+    }
+
+    /** Preview packed locations by original tile identity; persistence happens only on release. */
+    fun previewSlots(sizes: List<TileSize>, columns: Int, source: Int, target: Int): List<PhoneTileSlot> {
+        if (source !in sizes.indices || target !in sizes.indices || source == target)
+            return packPhoneTiles(sizes, columns)
+        val order = sizes.indices.toMutableList()
+        order.add(target, order.removeAt(source))
+        val packed = packPhoneTiles(order.map { sizes[it] }, columns)
+        return sizes.indices.map { original -> packed[order.indexOf(original)] }
+    }
+
     private fun tileHash(name: String, limit: Int): Int {
         var hash = 0
         name.forEach { hash = hash * 31 + it.code }
