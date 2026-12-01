@@ -53,6 +53,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ScrollState
+import android.os.SystemClock
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -1294,6 +1296,7 @@ fun PhoneLauncherSurface(
                             tiles = phoneTiles,
                             columns = columns,
                             scrollOffsetPx = startScroll.value,
+                            dragScrollState = startScroll,
                             elapsedMillis = { startMotionMillis() },
                             surfaceBounds = surfaceBounds,
                             viewportBounds = paneBounds,
@@ -2746,6 +2749,7 @@ private fun PhoneStartGrid(
     onClick: (TileModel, Rect) -> Unit,
     onLongClick: (String) -> Unit,
     onExitEdit: () -> Unit,
+    dragScrollState: ScrollState? = null,
 ) {
     val slots = remember(tiles, columns) { packPhoneTiles(tiles.map(TileModel::size), columns) }
     var retainedFolder by remember { mutableStateOf(expandedFolder) }
@@ -2923,6 +2927,8 @@ private fun PhoneStartGrid(
             displayedFolder == null && onDragOutside == null
         val gridSidePx = side.value * density
         val gapPx = gap.value * density
+        val topInsetPx = with(LocalDensity.current) { (if (mode == LauncherUiMode.MOBILE_10) 8.dp else 25.dp).toPx() }
+        val latestViewportHeight by rememberUpdatedState(viewportHeightPx)
         val tileIds = remember(tiles) { tiles.map(TileModel::id) }
         fun editId(tileId: String) = if (tileId.startsWith("phone_app_"))
             "app:" + tileId.removePrefix("phone_app_") else tileId
@@ -2958,7 +2964,7 @@ private fun PhoneStartGrid(
             }
         })
         val dragModifier = if (classicRootDrag) Modifier.pointerInput(
-            tileIds, slots, columns, cellStepPx, interactionEnabled, isLaunching,
+            tileIds, slots, columns, cellStepPx, interactionEnabled, isLaunching, dragScrollState,
         ) {
             if (!interactionEnabled || isLaunching) return@pointerInput
             awaitEachGesture {
@@ -2970,16 +2976,19 @@ private fun PhoneStartGrid(
                 if (!wasEditing && LauncherFeatureStore.widgetStackIds(dragContext, sourceId).isNotEmpty())
                     return@awaitEachGesture
                 val threshold = viewConfiguration.touchSlop
+                val initialScroll = dragScrollState?.value ?: 0
+                // Track pointer deltas in viewport space. Compose maps previousPosition
+                // into the same local frame, so moving the grid does not move the finger.
+                var fingerTravel = Offset.Zero
                 if (!wasEditing) {
-                    // Disco starts its edit intro after a 500ms hold. A swipe or
-                    // release before that belongs to the existing Start scroller.
                     val releasedOrMoved = withTimeoutOrNull(500L) {
                         while (true) {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
                             val change = event.changes.firstOrNull { it.id == down.id }
                                 ?: return@withTimeoutOrNull true
+                            fingerTravel += change.position - change.previousPosition
                             if (!change.pressed || event.changes.count { it.pressed } > 1 ||
-                                (change.position - down.position).getDistance() > threshold)
+                                fingerTravel.getDistance() > threshold)
                                 return@withTimeoutOrNull true
                         }
                         @Suppress("UNREACHABLE_CODE")
@@ -2991,68 +3000,108 @@ private fun PhoneStartGrid(
                 }
                 val origin = slots[source]
                 val anchor = Offset(gridSidePx + origin.column * cellStepPx, origin.row * cellStepPx)
+                val fingerViewportStart = down.position.y + topInsetPx - initialScroll
+                val folderAllowed = !sourceId.startsWith("phone_folder_")
                 var active = false
                 var target = source
-                var centeredSince: Long? = null
+                var hoverTarget: Int? = null
+                var hoverStart = 0L
+                var folderReady = false
+                var lastTick = SystemClock.uptimeMillis()
+                fun gridTravel(): Offset = fingerTravel +
+                    Offset(0f, ((dragScrollState?.value ?: initialScroll) - initialScroll).toFloat())
+                fun updatePreview(now: Long, scrolling: Boolean) {
+                    val travel = gridTravel()
+                    val next = ClassicPhoneEditMotion.dragTarget(slots, source, travel, cellStepPx)
+                    if (next != target) {
+                        target = next
+                        dragHaptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    // A finger over a tile's center is a distinct intent from
+                    // dragging its edges to reorder. Keep that tile at its real
+                    // slot until the finger leaves, rather than moving it away.
+                    val candidate = if (folderAllowed && !scrolling)
+                        ClassicPhoneEditMotion.folderTarget(
+                            slots, source, down.position + travel - Offset(gridSidePx, 0f),
+                            cellStepPx, gapPx,
+                        ) else null
+                    if (candidate != hoverTarget) {
+                        hoverTarget = candidate
+                        hoverStart = now
+                        folderReady = false
+                    }
+                    val progress = if (candidate == null) 0f else
+                        ClassicPhoneEditMotion.folderHoverProgress(now - hoverStart)
+                    if (progress >= 1f && !folderReady) {
+                        folderReady = true
+                        dragHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
+                    classicDrag = ClassicStartDrag(
+                        sourceId, source, target, anchor + travel,
+                        mergeTargetIndex = candidate, mergeProgress = progress,
+                    )
+                }
                 try {
                     while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (event.changes.count { it.pressed } > 1) break
-                        if (!change.pressed) {
-                            if (active || !wasEditing) change.consume()
-                            if (active) {
-                                // Save once, after the finger is lifted; all preceding
-                                // reflows were just a local preview.
-                                if (source != target) {
-                                    val from = editId(sourceId)
-                                    val to = editId(tileIds[target])
-                                    // Ordinary centered drops reorder just like Disco.
-                                    // Preserve TIL's folder extension only with a deliberate dwell.
-                                    val intentionalMerge = centeredSince?.let {
-                                        change.uptimeMillis - it >= 650L
-                                    } == true && ClassicPhoneEditMotion.isCentered(
-                                        slots, source, target, change.position - down.position, cellStepPx)
-                                    if (intentionalMerge) latestMerge(from, to)
-                                    else latestMove(from, to)
+                        // A timeout tick keeps auto-scroll and the folder dwell
+                        // alive even when Android sends no new touch movement.
+                        val event = if (active) withTimeoutOrNull(16L) {
+                            awaitPointerEvent(PointerEventPass.Initial)
+                        } else awaitPointerEvent(PointerEventPass.Initial)
+                        val now = SystemClock.uptimeMillis()
+                        if (event != null) {
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (event.changes.count { it.pressed } > 1) break
+                            fingerTravel += change.position - change.previousPosition
+                            if (!change.pressed) {
+                                if (active || !wasEditing) change.consume()
+                                if (active) {
+                                    updatePreview(now, scrolling = false)
+                                    val merge = hoverTarget.takeIf { folderReady }
+                                    if (merge != null) latestMerge(editId(sourceId), editId(tileIds[merge]))
+                                    else if (source != target)
+                                        latestMove(editId(sourceId), editId(tileIds[target]))
                                 }
+                                break
                             }
-                            break
-                        }
-                        val delta = change.position - down.position
-                        if (!active && delta.getDistance() >= threshold) {
-                            active = true
-                            latestSelect(editId(sourceId))
+                            if (!active && fingerTravel.getDistance() >= threshold) {
+                                active = true
+                                latestSelect(editId(sourceId))
+                                lastTick = now
+                            }
+                            if (active) change.consume()
                         }
                         if (active) {
-                            change.consume()
-                            val nextTarget = ClassicPhoneEditMotion.dragTarget(slots, source, delta, cellStepPx)
-                            if (nextTarget != target) {
-                                target = nextTarget
-                                centeredSince = null
-                                dragHaptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val scroll = dragScrollState
+                            val speed = ClassicPhoneEditMotion.edgeScrollVelocity(
+                                fingerViewportStart + fingerTravel.y,
+                                latestViewportHeight, density,
+                            )
+                            val elapsed = (now - lastTick).coerceIn(0L, 40L)
+                            lastTick = now
+                            val canScroll = scroll != null &&
+                                ((speed < 0f && scroll.value > 0) ||
+                                 (speed > 0f && scroll.value < scroll.maxValue))
+                            if (canScroll && elapsed > 0L) {
+                                // This gesture already owns the pointer. Use the
+                                // native scroll state, bypassing elastic overscroll.
+                                scroll?.dispatchRawDelta(speed * elapsed / 1000f)
                             }
-                            val centered = target != source && ClassicPhoneEditMotion.isCentered(
-                                slots, source, target, delta, cellStepPx)
-                            if (centered) {
-                                if (centeredSince == null) centeredSince = change.uptimeMillis
-                            } else centeredSince = null
-                            classicDrag = ClassicStartDrag(sourceId, source, target, anchor + delta)
+                            updatePreview(now, scrolling = canScroll)
                         }
                     }
                 } finally {
-                    // Cancellation restores the original preview without saving.
                     classicDrag = null
                 }
             }
         } else Modifier
-        val previewSlots = remember(slots, tiles, columns, classicDrag?.sourceIndex, classicDrag?.targetIndex) {
+        val previewSlots = remember(slots, tiles, columns, classicDrag?.sourceIndex,
+            classicDrag?.targetIndex, classicDrag?.mergeTargetIndex) {
             val drag = classicDrag
-            if (drag == null || drag.sourceIndex == drag.targetIndex) slots
+            if (drag == null || drag.sourceIndex == drag.targetIndex || drag.mergeTargetIndex != null) slots
             else ClassicPhoneEditMotion.previewSlots(tiles.map(TileModel::size), columns,
                 drag.sourceIndex, drag.targetIndex)
         }
-        val topInsetPx = with(LocalDensity.current) { (if (mode == LauncherUiMode.MOBILE_10) 8.dp else 25.dp).toPx() }
         val visibleSlotIndices = slots.indices.filter { index ->
             val slot = slots[index]
             val top = topInsetPx + slotTopPx(index, cellStepPx) - scrollOffsetPx
@@ -3189,9 +3238,10 @@ private fun PhoneStartGrid(
                     )
                     // Disco starts background tile shake immediately when selection
                     // changes; a 440ms wobble ramp made the old tile feel delayed.
+                    val isFolderTarget = classicDrag?.mergeTargetIndex == index
                     val editAlpha by animateFloatAsState(
                         targetValue = when {
-                            editingTileId == null || isSelectedForEdit -> 1f
+                            editingTileId == null || isSelectedForEdit || isFolderTarget -> 1f
                             classicEditing && classicEditIntro -> 1f
                             classicEditing -> .60f
                             else -> .68f
@@ -3298,12 +3348,12 @@ private fun PhoneStartGrid(
                                 if (childTransform != null) transformOrigin = TransformOrigin(0f, 0f)
                                 rotationX = folderFaceMotion.rotationX
                                 translationX = (if (isSelectedForEdit) tileDragOffset.x
-                                    else if (classicEditing && !classicEditIntro)
+                                    else if (classicEditing && !classicEditIntro && !isFolderTarget)
                                         ClassicPhoneEditMotion.wobble(tile.id, classicWobble, false) *
                                             density * editProgress * .35f
                                     else 0f) + (childTransform?.translationX ?: 0f) * density
                                 translationY = (if (isSelectedForEdit) tileDragOffset.y
-                                    else if (classicEditing && !classicEditIntro)
+                                    else if (classicEditing && !classicEditIntro && !isFolderTarget)
                                         ClassicPhoneEditMotion.wobble(tile.id, classicWobble, true) *
                                             density * editProgress * .35f
                                     else 0f) + (childTransform?.translationY ?: 0f) * density +
@@ -3336,6 +3386,32 @@ private fun PhoneStartGrid(
                             )
                         },
                     )
+                    if (isFolderTarget) {
+                        val progress = classicDrag?.mergeProgress ?: 0f
+                        val armed = progress >= 1f
+                        // Draw the feedback above the dragged tile so it stays
+                        // visible even when a large tile covers the drop target.
+                        val outline = if (armed) StartPersonalization.accentColor else Color.White
+                        Box(Modifier.offset(x = tileLeft, y = displacedTop)
+                            .size(width = cell * pos.columns + gap * (pos.columns - 1),
+                                height = cell * pos.rows + gap * (pos.rows - 1))
+                            .zIndex(6f)
+                            .border(if (armed) 3.dp else 1.dp, outline)
+                            .testTag(if (armed) "phone-folder-drop-ready" else "phone-folder-drop-hover")) {
+                            Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(progress.coerceIn(0f, 1f))
+                                .height(4.dp).background(outline))
+                            Text(
+                                if (armed) {
+                                    if (tile.id.startsWith("phone_folder_")) "Release to add" else "Release to create folder"
+                                } else "Hold to group",
+                                modifier = Modifier.align(Alignment.TopCenter)
+                                    .background(Color.Black.copy(alpha = .88f))
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                color = Color.White, fontSize = 11.sp,
+                                maxLines = 2,
+                            )
+                        }
+                    }
                     if (isSelectedForEdit && deletingTileId != editKey &&
                         (!classicEditing || !classicEditIntro)) {
                         Box(Modifier

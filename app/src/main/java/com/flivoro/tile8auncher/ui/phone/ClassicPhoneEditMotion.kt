@@ -19,6 +19,8 @@ internal data class ClassicStartDrag(
     val sourceIndex: Int,
     val targetIndex: Int,
     val topLeft: Offset,
+    val mergeTargetIndex: Int? = null,
+    val mergeProgress: Float = 0f,
 )
 
 internal object ClassicPhoneEditMotion {
@@ -45,6 +47,37 @@ internal object ClassicPhoneEditMotion {
         return kotlin.math.abs(dx) < to.columns * step * .32f &&
             kotlin.math.abs(dy) < to.rows * step * .32f
     }
+
+    /** Speed rises smoothly near the viewport edges, independent of tile size. */
+    fun edgeScrollVelocity(fingerY: Float, height: Float, density: Float): Float {
+        if (!fingerY.isFinite() || !height.isFinite() || height <= 0f ||
+            !density.isFinite() || density <= 0f) return 0f
+        val edge = minOf(80f * density, height * .24f)
+        val amount = when {
+            fingerY < edge -> -((edge - fingerY) / edge).coerceIn(0f, 1f)
+            fingerY > height - edge -> ((fingerY - (height - edge)) / edge).coerceIn(0f, 1f)
+            else -> 0f
+        }
+        return amount * kotlin.math.abs(amount) * 1100f * density
+    }
+
+    /** Center region in original grid space; the preview holds that tile still. */
+    fun folderTarget(slots: List<PhoneTileSlot>, source: Int, finger: Offset,
+                     step: Float, gap: Float): Int? {
+        if (!step.isFinite() || step <= 0f || !finger.x.isFinite() || !finger.y.isFinite()) return null
+        return slots.indices.firstOrNull { index ->
+            val slot = slots[index]
+            val w = (slot.columns * step - gap).coerceAtLeast(1f)
+            val h = (slot.rows * step - gap).coerceAtLeast(1f)
+            index != source &&
+                kotlin.math.abs(finger.x - (slot.column * step + w * .5f)) <= w * .36f &&
+                kotlin.math.abs(finger.y - (slot.row * step + h * .5f)) <= h * .36f
+        }
+    }
+
+    const val FOLDER_DWELL_MS = 500L
+    fun folderHoverProgress(elapsedMillis: Long): Float =
+        (elapsedMillis.coerceAtLeast(0L) / FOLDER_DWELL_MS.toFloat()).coerceIn(0f, 1f)
 
     /** Preview packed locations by original tile identity; persistence happens only on release. */
     fun previewSlots(sizes: List<TileSize>, columns: Int, source: Int, target: Int): List<PhoneTileSlot> {
