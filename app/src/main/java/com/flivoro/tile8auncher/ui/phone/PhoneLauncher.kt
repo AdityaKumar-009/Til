@@ -153,6 +153,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -423,6 +424,7 @@ fun PhoneLauncherSurface(
     onSharedPinsChanged: ((List<String>) -> Unit)? = null,
     onWallpaperScrollOffsetChanged: (Float) -> Unit = {},
     wallpaperParallaxEnabled: Boolean = appsRepository.getWallpaperParallaxEnabled(),
+    skipEntranceForRecovery: Boolean = false,
 ) {
     var classicHomeTap by remember(mode) { mutableStateOf(0) }
     var classicHomeEntrance by remember(mode) { mutableStateOf(-1) }
@@ -517,7 +519,7 @@ fun PhoneLauncherSurface(
     var suppressReturnPaneTransition by remember(mode, entranceRequest, motionHomeRequest, screenOffRequest) {
         // A request counter > 0 means an event occurred in the past, NOT that Home is
         // currently returning. When the saved page is All Apps, never park the pane at Start.
-        mutableStateOf(mode == LauncherUiMode.PHONE_8 && !showApps && !motionUsesBack &&
+        mutableStateOf(!skipEntranceForRecovery && mode == LauncherUiMode.PHONE_8 && !showApps && !motionUsesBack &&
             (entranceRequest > 0 || motionHomeRequest > 0 || screenOffRequest > 0))
     }
     var alphabetOpen by remember(mode) { mutableStateOf(false) }
@@ -653,7 +655,10 @@ fun PhoneLauncherSurface(
         viewportHeightCssPx = viewportHeightCssPx,
     )
     val motionClock = remember(mode, entranceRequest, motionHomeRequest, isLaunching, motionUsesBack) {
-        Animatable(0f)
+        Animatable(if (skipEntranceForRecovery && !isLaunching) duration.toFloat() else 0f)
+    }
+    var entranceSettled by remember(mode, entranceRequest, motionHomeRequest, isLaunching, motionUsesBack) {
+        mutableStateOf(skipEntranceForRecovery && !isLaunching)
     }
     // This is a lifecycle phase, not a condition tied to the currently
     // selected panorama page. A completed Home return must NOT replay its
@@ -661,12 +666,13 @@ fun PhoneLauncherSurface(
     var classicForwardEntranceActive by remember(
         mode, entranceRequest, motionHomeRequest, isLaunching, motionUsesBack,
     ) {
-        mutableStateOf(isClassicPhone && !isLaunching && !motionUsesBack)
+        mutableStateOf(isClassicPhone && !isLaunching && !motionUsesBack && !skipEntranceForRecovery)
     }
     // Every layer shares one display-synchronized timeline. Relative tile
     // cascade delay is calibrated inside the classic choreography.
     fun sourceMotionMillis(): Int = if (storyScene != null) 2000
-        else sampledMotionMillis?.invoke() ?: motionClock.value.roundToInt()
+        else sampledMotionMillis?.invoke() ?: if (!isLaunching && entranceSettled)
+            maxOf(2000, duration) else motionClock.value.roundToInt()
     // Start is a stationary sibling during a return sourced from All Apps.
     // Keep its native entry/Back animation only when Start was the source.
     fun startMotionMillis(): Int = if (mobileBackFromApps && !isLaunching)
@@ -707,7 +713,21 @@ fun PhoneLauncherSurface(
     val latestExitFinished by rememberUpdatedState(onExitFinished)
     val latestDuration by rememberUpdatedState(duration)
     LaunchedEffect(mode, entranceRequest, motionHomeRequest, isLaunching, motionUsesBack) {
-        snapshotFlow { paneBounds.width > 0f && surfaceBounds.height > 0f }.first { it }
+        if (!isLaunching && skipEntranceForRecovery) {
+            entranceSettled = true
+            classicForwardEntranceActive = false
+            return@LaunchedEffect
+        }
+        val measured = withTimeoutOrNull(1200L) {
+            snapshotFlow { paneBounds.width > 0f && surfaceBounds.height > 0f }.first { it }
+        } != null
+        if (!measured && !isLaunching) {
+            // A detached or culled layout must never permanently hold the
+            // first (fully transparent) entrance pose.
+            entranceSettled = true
+            classicForwardEntranceActive = false
+            return@LaunchedEffect
+        }
         val nativeDuration = latestDuration
         // Preserve the authentic choreography's native millisecond samples.
         // User timing changes only how quickly the shared scene clock travels
@@ -721,10 +741,23 @@ fun PhoneLauncherSurface(
         motionClock.animateTo(nativeDuration.toFloat(),
             tween(requestedDuration, easing = selectedEasing))
         classicForwardEntranceActive = false
+        if (!isLaunching) entranceSettled = true
         if (isLaunching) {
             // Let the completed pose be submitted before the external Activity is requested.
-            withFrameNanos { }
+            withTimeoutOrNull(300L) { withFrameNanos { } }
             latestExitFinished()
+        }
+    }
+    // Independent wall-clock bound on the entrance pose, even when the
+    // Compose animation frame clock never advances or layout is interrupted.
+    LaunchedEffect(mode, entranceRequest, motionHomeRequest, isLaunching, motionUsesBack) {
+        if (!isLaunching && !entranceSettled) {
+            delay(maxOf(2200L, latestDuration.toLong() + 1200L))
+            if (!entranceSettled) {
+                android.util.Log.w("MosaicRecovery", "Phone entrance never settled; displaying final pose")
+                entranceSettled = true
+                classicForwardEntranceActive = false
+            }
         }
     }
     val hidden = LauncherFeatureStore.hiddenPackages(context) + LauncherFeatureStore.privatePackages(context)

@@ -14,6 +14,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.graphics.Bitmap
+import android.view.PixelCopy
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -35,6 +37,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -164,6 +167,21 @@ class MainActivity : ComponentActivity() {
     // Independent of Compose's frame clock: an invisible RenderNode must
     // never own HOME indefinitely.
     private val motionRecovery = Runnable { recoverAbandonedMotion() }
+    private var surfaceRecoveryEpoch by mutableIntStateOf(0)
+    private var settledRecoveryRequest by mutableIntStateOf(-1)
+    private var visibleProbeGeneration = 0
+    private var visibleProbeQueued = false
+    private var visibleProbeInFlight = false
+    private val frameHealth = LauncherFrameHealth()
+    private val visibleProbe = Runnable {
+        visibleProbeQueued = false
+        inspectVisibleWorkspace()
+    }
+    // Shared across Activity recreation, so a driver fault cannot cause an
+    // endless restart loop.
+    private companion object {
+        var lastSurfaceRecreateAt = -90_000L
+    }
     private val entranceRecovery = LauncherEntranceRecovery(
         isPending = { startupEntrancePending || !entranceReady },
         isResumed = { launcherResumed },
@@ -261,6 +279,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
                 val launchSnapshot = flipState
+                key(surfaceRecoveryEpoch) {
                 Tile8LauncherApp(
                     appsRepository = appsRepository,
                     flipState = launchSnapshot,
@@ -274,6 +293,7 @@ class MainActivity : ComponentActivity() {
                     returningPhoneTileId = phoneReturnSourceTileId,
                     entranceReady = entranceReady,
                     launchHandoffPending = launchHandoffPending,
+                    recoveredEntrance = settledRecoveryRequest == entranceRequest,
                     onOpenInAppTile = {
                         completedHomeRequest = -1
                         activeInAppTile = it
@@ -394,6 +414,7 @@ class MainActivity : ComponentActivity() {
                     onPhonePageChanged = { phoneAllAppsVisible = it },
                     onDesktopStartSettled = { desktopStartSettled = it },
                 )
+                }
                 // Activity-owned editor survives Settings/launch surface replacement.
                 WallpaperCropEditor()
             }
@@ -403,6 +424,8 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         launcherStopped = true
         launcherResumed = false
+        cancelVisibleProbe()
+        launchHandoffPending = false
         entranceHandler.removeCallbacks(motionRecovery)
         entranceRecovery.cancel()
         classicPhoneResumeGeneration++
@@ -420,6 +443,7 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         super.onPause()
         launcherResumed = false
+        cancelVisibleProbe()
         entranceHandler.removeCallbacks(motionRecovery)
         entranceRecovery.cancel()
         classicPhoneResumeGeneration++
@@ -531,6 +555,7 @@ class MainActivity : ComponentActivity() {
             pendingLaunchIntent = null
         }
         armMotionRecovery()
+        scheduleVisibleProbe()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -538,6 +563,9 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         suppressLauncherTransitions()
         if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)) {
+            // A logical "settled Start" is not evidence that any pixels were
+            // presented. Even redundant HOME requests check the actual window.
+            scheduleVisibleProbe()
             entranceRecovery.recheck()
             if (completedHomeAwaitingResume) return
             when (currentHomeLaunchAction()) {
@@ -592,10 +620,14 @@ class MainActivity : ComponentActivity() {
         super.onWindowFocusChanged(hasFocus)
         // Keyguard/focus callbacks are independent of onResume. In particular,
         // unlocking need not deliver another resume or USER_PRESENT notification.
-        if (hasFocus) entranceRecovery.recheck()
+        if (hasFocus) {
+            entranceRecovery.recheck()
+            scheduleVisibleProbe()
+        } else cancelVisibleProbe()
     }
 
     override fun onDestroy() {
+        cancelVisibleProbe()
         entranceRecovery.dispose()
         entranceHandler.removeCallbacks(motionRecovery)
         classicPhoneResumeGeneration++
@@ -607,6 +639,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun beginStartupEntranceGate() {
+        cancelVisibleProbe()
         entranceHandler.removeCallbacks(motionRecovery)
         classicPhoneResumeGeneration++
         completedHomeRequest = -1
@@ -632,6 +665,7 @@ class MainActivity : ComponentActivity() {
         entranceRecovery.cancel()
         if (!startupEntrancePending) {
             entranceReady = true
+            scheduleVisibleProbe()
             return
         }
         startupEntrancePending = false
@@ -639,6 +673,7 @@ class MainActivity : ComponentActivity() {
         entranceKind = StartEntranceKind.STARTUP
         phoneResumeUsesBackMotion = false
         entranceRequest++
+        scheduleVisibleProbe()
         if (pendingClassicHomeReturn) {
             pendingClassicHomeReturn = false
             homeRequest++
@@ -744,6 +779,113 @@ class MainActivity : ComponentActivity() {
         // Never dispatch the old app again; reset only ephemeral navigation
         // state, leaving pins, widgets, wallpaper and all preferences intact.
         returnHomeAfterCompletedLaunch()
+    }
+
+    private fun cancelVisibleProbe() {
+        visibleProbeGeneration++
+        visibleProbeQueued = false
+        visibleProbeInFlight = false
+        entranceHandler.removeCallbacks(visibleProbe)
+        frameHealth.reset()
+    }
+
+    private fun scheduleVisibleProbe(delayMs: Long = 1700L) {
+        if (visibleProbeQueued || visibleProbeInFlight || !launcherResumed ||
+            launcherStopped || isFinishing || isDestroyed) return
+        visibleProbeQueued = true
+        entranceHandler.postDelayed(visibleProbe, delayMs)
+    }
+
+    private fun foregroundWorkspace(): Boolean =
+        launcherResumed && !launcherStopped && !isFinishing && !isDestroyed &&
+            window.decorView.hasWindowFocus() && isDeviceInteractive() &&
+            !isDeviceKeyguardLocked()
+
+    private fun inspectVisibleWorkspace() {
+        if (!foregroundWorkspace()) return
+        // Don't inspect another app, a deliberate launch, a lock screen or a
+        // workspace with no expected tiles. No screenshots are stored or sent.
+        if (!entranceReady || startupEntrancePending) {
+            Log.w("MosaicRecovery", "Focused interactive HOME retained its entrance gate")
+            finishStartupEntranceGate()
+            scheduleVisibleProbe(1500L)
+            return
+        }
+        if (activeInAppTile != null || (WindowsLockScreenRuntime.pending &&
+                WindowsLockScreenPreferences.isEnabled(this))) return
+        if (flipState.isRunning || launchHandoffPending) {
+            scheduleVisibleProbe(1000L)
+            return
+        }
+        if (appsRepository.cachedPinnedTiles.orEmpty().size < 2) return
+        val decor = window.decorView
+        val w = decor.width
+        val h = decor.height
+        if (w < 32 || h < 32) {
+            scheduleVisibleProbe(600L)
+            return
+        }
+        val area = android.graphics.Rect(w / 20, h / 12, w - w / 20, h - h / 12)
+        val sample = Bitmap.createBitmap(48, 80, Bitmap.Config.ARGB_8888)
+        val generation = visibleProbeGeneration
+        visibleProbeInFlight = true
+        try {
+            PixelCopy.request(window, area, sample, { result ->
+                val pixels = if (result == PixelCopy.SUCCESS) IntArray(sample.width * sample.height)
+                    .also { sample.getPixels(it, 0, sample.width, 0, 0, sample.width, sample.height) }
+                else null
+                sample.recycle()
+                if (generation == visibleProbeGeneration) {
+                    visibleProbeInFlight = false
+                    if (foregroundWorkspace() && activeInAppTile == null &&
+                        !flipState.isRunning && !launchHandoffPending &&
+                        !(WindowsLockScreenRuntime.pending && WindowsLockScreenPreferences.isEnabled(this))) {
+                        when {
+                            pixels != null && LauncherFrameHealth.isNearBlack(pixels) ->
+                                handleMissingWorkspaceFrame()
+                            pixels != null -> frameHealth.reset()
+                            result == PixelCopy.ERROR_SOURCE_NO_DATA ->
+                                handleMissingWorkspaceFrame()
+                            else -> Log.w("MosaicRecovery", "Window probe unavailable: $result")
+                        }
+                    }
+                }
+            }, entranceHandler)
+        } catch (error: IllegalArgumentException) {
+            sample.recycle()
+            visibleProbeInFlight = false
+            Log.w("MosaicRecovery", "Window has no copyable surface yet", error)
+            handleMissingWorkspaceFrame()
+        }
+    }
+
+    private fun handleMissingWorkspaceFrame() {
+        if (!foregroundWorkspace()) return
+        when (frameHealth.missingFrame()) {
+            LauncherFrameHealth.Action.RETRY -> {
+                window.decorView.postInvalidateOnAnimation()
+                scheduleVisibleProbe(550L)
+            }
+            LauncherFrameHealth.Action.REBUILD -> {
+                Log.w("MosaicRecovery", "Two blank window samples despite settled navigation; rebuilding workspace")
+                returnHomeAfterCompletedLaunch()
+                // This recovery must paint the final pose immediately. Starting
+                // another entrance would reintroduce the invisible-frame loop.
+                settledRecoveryRequest = entranceRequest
+                surfaceRecoveryEpoch++
+                window.decorView.postInvalidateOnAnimation()
+                scheduleVisibleProbe(1500L)
+            }
+            LauncherFrameHealth.Action.RECREATE -> {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastSurfaceRecreateAt >= 90_000L) {
+                    lastSurfaceRecreateAt = now
+                    Log.w("MosaicRecovery", "Workspace still blank after rebuild; recreating Activity once")
+                    recreate()
+                } else Log.w("MosaicRecovery", "Activity recreation rate limit reached")
+            }
+            LauncherFrameHealth.Action.STOP -> Unit
+        }
     }
 
     private fun suppressLauncherTransitions() {
@@ -906,6 +1048,7 @@ fun Tile8LauncherApp(
     returningPhoneTileId: String? = null,
     entranceReady: Boolean = true,
     launchHandoffPending: Boolean = false,
+    recoveredEntrance: Boolean = false,
 ) {
     val completedHomeReturn = completedHomeRequest >= 0 && completedHomeRequest == homeRequest
     var currentScreen by rememberSaveable { mutableStateOf(LauncherScreen.START) }
@@ -1078,6 +1221,7 @@ fun Tile8LauncherApp(
     }
 
     val startEntranceRequest = entranceRequest + localStartEntranceRequest
+    val skipRecoveredEntrance = recoveredEntrance && localStartEntranceRequest == 0
 
     // Save only after the parallax position has been quiet for a moment. A cold launcher start
     // can then paint the previous Start position on frame one instead of showing x=0 and snapping
@@ -1436,6 +1580,7 @@ fun Tile8LauncherApp(
                         preparedRecentApps = null,
                         homeRequest = homeRequest,
                         entranceRequest = startEntranceRequest,
+                        skipEntranceForRecovery = skipRecoveredEntrance,
                         launchingTileId = if (phoneLaunchActive)
                             flipState.sourceTile?.id else handoffTileId,
                         hideOriginalTileId = desktopOverlayTileId,
@@ -1752,7 +1897,8 @@ fun Tile8LauncherApp(
                         borrowedLaunchProgress = { flipProgress.value },
                         entranceRequest = startEntranceRequest,
                         entranceKind = startEntranceKind,
-                        entranceEnabled = entranceReady && currentScreen == LauncherScreen.START &&
+                        entranceEnabled = entranceReady && !skipRecoveredEntrance &&
+                            currentScreen == LauncherScreen.START &&
                             !flipState.isRunning && activeInAppTile == null,
                         prehideForEntrance = !entranceReady,
                         interactionEnabled = entranceReady && !showCharms && !flipState.isRunning && activeInAppTile == null,
