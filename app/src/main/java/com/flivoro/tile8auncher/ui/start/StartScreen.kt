@@ -163,6 +163,7 @@ private data class StartTileGridPosition(
     val row: Int,
     val columns: Int,
     val rows: Int,
+    val gridRows: Int,
 )
 
 private data class StartGridDropKey(
@@ -600,6 +601,8 @@ fun StartScreen(
                     startBand = position.continuationIndex,
                     startColumn = position.column,
                     startRow = position.row,
+                    startGridRows = position.gridRows,
+                    appendToStart = false,
                 )
             }
         }
@@ -671,11 +674,15 @@ fun StartScreen(
                             startBand = key.continuationIndex,
                             startColumn = key.column,
                             startRow = key.row,
+                            startGridRows = targetBand.rows,
+                            appendToStart = false,
                         )
                         tile.id in conflictIds -> tile.copy(
                             startBand = null,
                             startColumn = null,
                             startRow = null,
+                            startGridRows = null,
+                            appendToStart = false,
                         )
                         else -> tile
                     }
@@ -861,6 +868,7 @@ fun StartScreen(
         }
 
         val result = dragTiles
+        val committedGridRows = dragStartGridPositions[draggedId]?.gridRows
         draggingTileId = null
         dragPointerWindow = Offset.Zero
         dragContactOffset = Offset.Zero
@@ -873,7 +881,10 @@ fun StartScreen(
         dragTiles = null
 
         if (commit && result != null && result != tiles) {
-            latestOnTilesChanged.value(result)
+            latestOnTilesChanged.value(
+                if (committedGridRows != null) commitStartTileLayout(result, committedGridRows)
+                else result,
+            )
         }
     }
 
@@ -1147,6 +1158,7 @@ fun StartScreen(
                                         row = placed.row,
                                         columns = placed.columns,
                                         rows = placed.rows,
+                                        gridRows = band.rows,
                                     ),
                                 )
                             }
@@ -1627,6 +1639,7 @@ fun StartScreen(
                                                             row = placed.row,
                                                             columns = placed.columns,
                                                             rows = placed.rows,
+                                                            gridRows = band.rows,
                                                         )
 
                                                         val revisionChanged =
@@ -2017,6 +2030,8 @@ fun StartScreen(
                                     startBand = null,
                                     startColumn = null,
                                     startRow = null,
+                                    startGridRows = null,
+                                    appendToStart = false,
                                 )
                             } else tile
                         },
@@ -2176,6 +2191,8 @@ fun StartScreen(
                             startBand = null,
                             startColumn = null,
                             startRow = null,
+                            startGridRows = null,
+                            appendToStart = false,
                         )
                         else -> tile
                     }
@@ -2208,6 +2225,8 @@ internal fun moveDraggedTileToExistingGroup(
             startBand = null,
             startColumn = null,
             startRow = null,
+            startGridRows = null,
+            appendToStart = false,
         ),
     )
     return normalizeStartTileOrder(working)
@@ -2234,6 +2253,8 @@ internal fun moveDraggedTileToNewGroup(
             startBand = 0,
             startColumn = 0,
             startRow = 0,
+            startGridRows = null,
+            appendToStart = false,
         ),
     )
     return normalizeStartTileOrder(working)

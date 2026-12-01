@@ -1230,29 +1230,6 @@ class AppsRepository(private val context: Context) {
         return null
     }
 
-    private fun upgradeLegacyStockStartIfNeeded(tiles: List<TileModel>): List<TileModel> {
-        val generation = prefs.getInt(DEFAULT_LAYOUT_GENERATION_KEY, 0)
-        if (generation >= DEFAULT_LAYOUT_GENERATION) return tiles
-
-        val ids = tiles.mapTo(linkedSetOf()) { it.id }
-        val isLegacyStockSet =
-            ids == LEGACY_DEFAULT_TILE_IDS ||
-                ids == STOCK_DEFAULT_TILE_IDS
-
-        val result = if (isLegacyStockSet) {
-            // One-time migration for the old 18-tile demo set. The exact stock ID set is narrow
-            // enough to avoid touching layouts where the user pinned or unpinned anything, while
-            // still upgrading testers who tried rearranging those stock tiles on earlier builds.
-            getDefaultTiles()
-        } else {
-            tiles
-        }
-
-        prefs.edit { putInt(DEFAULT_LAYOUT_GENERATION_KEY, DEFAULT_LAYOUT_GENERATION) }
-        if (result !== tiles) savePinnedTiles(result)
-        return result
-    }
-
     fun loadPinnedTiles(): List<TileModel> {
         val savedJson = prefs.getString("pinned_tiles_json", null)
         if (!savedJson.isNullOrEmpty()) {
@@ -1286,10 +1263,14 @@ class AppsRepository(private val context: Context) {
                             startBand = obj.optInt("startBand", -1).takeIf { it >= 0 },
                             startColumn = obj.optInt("startColumn", -1).takeIf { it >= 0 },
                             startRow = obj.optInt("startRow", -1).takeIf { it >= 0 },
+                            startGridRows = obj.optInt("startGridRows", -1).takeIf { it >= 4 },
+                            appendToStart = obj.optBoolean("appendToStart", false),
                         )
                     )
                 }
-                if (list.isNotEmpty()) return upgradeLegacyStockStartIfNeeded(list)
+                // A saved empty Start is valid. Never replace a user's saved arrangement just
+                // because it happens to contain the stock tile IDs (including restored backups).
+                return list
             } catch (e: Exception) {
                 e.printStackTrace()
             }
@@ -1323,6 +1304,10 @@ class AppsRepository(private val context: Context) {
                 tile.startBand?.let { put("startBand", it) }
                 tile.startColumn?.let { put("startColumn", it) }
                 tile.startRow?.let { put("startRow", it) }
+                if (tile.startBand != null && tile.startColumn != null && tile.startRow != null) {
+                    tile.startGridRows?.let { put("startGridRows", it) }
+                }
+                if (tile.appendToStart) put("appendToStart", true)
             }
             array.put(obj)
         }
