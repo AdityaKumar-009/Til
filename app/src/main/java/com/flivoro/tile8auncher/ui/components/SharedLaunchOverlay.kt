@@ -42,6 +42,7 @@ import com.flivoro.tile8auncher.ui.animation.WindowsLaunchMotion
 import com.flivoro.tile8auncher.ui.phone.MobileStartMotion
 import com.flivoro.tile8auncher.ui.phone.PhoneStartChoreography
 import com.flivoro.tile8auncher.ui.phone.PhoneStartMotionFrame
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.snapshotFlow
 import kotlin.math.roundToInt
@@ -180,8 +181,10 @@ internal fun SharedLaunchOverlay(
                 lastFramePresented = false
                 progress.snapTo(0f)
                 progress.animateTo(1f, tween(playbackDuration, easing = playbackCurve))
-                snapshotFlow { lastFramePresented }.first { it }
-                withFrameNanos { }
+                withTimeoutOrNull(300L) {
+                    snapshotFlow { lastFramePresented }.first { it }
+                    withFrameNanos { }
+                }
                 finishForward()
             } else {
                 firstFramePresented = false
@@ -191,8 +194,10 @@ internal fun SharedLaunchOverlay(
                         com.flivoro.tile8auncher.data.TimeCurve.REFERENCE) LinearEasing
                     else androidx.compose.animation.core.Easing { state.timing.transform(it) }))
                 } else progress.snapTo(0f)
-                snapshotFlow { firstFramePresented }.first { it }
-                withFrameNanos { }
+                withTimeoutOrNull(300L) {
+                    snapshotFlow { firstFramePresented }.first { it }
+                    withFrameNanos { }
+                }
                 finishReverse(reverseReason ?: FlipReverseReason.BACK)
             }
         }

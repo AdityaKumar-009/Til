@@ -133,8 +133,10 @@ fun FlipLaunchOverlay(
                 )
                 // A completed Animatable value is not proof that its final frame was drawn.
                 // Let that frame be submitted before another Activity can cover this window.
-                snapshotFlow { finalFrameDrawn }.first { it }
-                withFrameNanos { }
+                withTimeoutOrNull(300L) {
+                    snapshotFlow { finalFrameDrawn }.first { it }
+                    withFrameNanos { }
+                }
                 finishForward()
             }
 
@@ -159,10 +161,10 @@ fun FlipLaunchOverlay(
                 // the source face while Android returns. A face-specific draw
                 // acknowledgment must never hold the launcher hostage. Prefer
                 // the painted frame, but always release the reverse on completion.
-                withTimeoutOrNull(240L) {
+                withTimeoutOrNull(300L) {
                     snapshotFlow { sourceFrameDrawn }.first { it }
+                    withFrameNanos { }
                 }
-                withFrameNanos { }
                 finishReverse(latestReverseReason ?: FlipReverseReason.BACK)
             }
         }

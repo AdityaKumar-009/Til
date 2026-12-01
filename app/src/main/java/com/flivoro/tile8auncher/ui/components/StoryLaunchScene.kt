@@ -54,6 +54,7 @@ import com.flivoro.tile8auncher.ui.animation.FlipAnimationState
 import com.flivoro.tile8auncher.ui.animation.FlipReverseReason
 import com.flivoro.tile8auncher.ui.animation.LaunchOrigin
 import com.flivoro.tile8auncher.ui.animation.StoryLaunchMotion
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.first
 import kotlin.math.roundToInt
 import kotlin.math.abs
@@ -299,8 +300,10 @@ internal fun StoryLaunchOverlay(
             withFrameNanos { }
             scene.sourcePrepared = true
             progress.animateTo(1f, tween(duration, easing = LinearEasing))
-            snapshotFlow { finalFrameDrawn }.first { it }
-            withFrameNanos { }
+            withTimeoutOrNull(300L) {
+                snapshotFlow { finalFrameDrawn }.first { it }
+                withFrameNanos { }
+            }
             android.util.Log.i("MosaicStory", "${state.masterLaunchAnimation.name} forward complete")
             finishForward()
         } else {
@@ -317,8 +320,10 @@ internal fun StoryLaunchOverlay(
                 tween(remaining, easing = if (state.timing.curve == TimeCurve.REFERENCE)
                     StoryLaunchMotion.returnEasing(start) else LinearEasing))
             else progress.snapTo(0f)
-            snapshotFlow { firstFrameDrawn }.first { it }
-            withFrameNanos { }
+            withTimeoutOrNull(300L) {
+                snapshotFlow { firstFrameDrawn }.first { it }
+                withFrameNanos { }
+            }
             android.util.Log.i("MosaicStory", "${state.masterLaunchAnimation.name} reverse complete")
             finishReverse(reverseReason ?: FlipReverseReason.BACK)
         }
