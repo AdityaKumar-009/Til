@@ -152,6 +152,7 @@ class MainActivity : ComponentActivity() {
     private var completedHomeAwaitingResume = false
     private var activeInAppTile by mutableStateOf<TileModel?>(null)
     private var homeRequest by mutableIntStateOf(0)
+    private var homeScrollRequest by mutableIntStateOf(0)
     private var completedHomeRequest by mutableIntStateOf(-1)
     private var entranceRequest by mutableIntStateOf(0)
     private var entranceKind by mutableStateOf(StartEntranceKind.STARTUP)
@@ -285,6 +286,7 @@ class MainActivity : ComponentActivity() {
                     flipState = launchSnapshot,
                     activeInAppTile = activeInAppTile,
                     homeRequest = homeRequest,
+                    homeScrollRequest = homeScrollRequest,
                     completedHomeRequest = completedHomeRequest,
                     entranceRequest = entranceRequest,
                     entranceKind = entranceKind,
@@ -579,9 +581,8 @@ class MainActivity : ComponentActivity() {
                 }
                 HomeLaunchAction.NORMAL_NAVIGATION -> Unit
             }
-            // Android routinely redelivers HOME to the already-visible launcher.
-            // All skins must ignore it on settled Start, even during incidental
-            // activity resumes. Never touch the animation or navigation clocks.
+            // A repeated HOME on Start is a scroll-to-origin request, not
+            // another entrance. Keep the navigation and launch clocks intact.
             val mode = LauncherFeatureStore.launcherUiMode(this)
             if (shouldIgnoreSettledHome(
                     launcherResumed, entranceReady, activeInAppTile != null,
@@ -589,7 +590,10 @@ class MainActivity : ComponentActivity() {
                         desktopStartSettled else !phoneAllAppsVisible,
                     startupEntrancePending, launcherStopped,
                     classicExternalAppLaunched || mobileExternalAppLaunched || desktopExternalAppLaunched,
-                )) return
+                )) {
+                homeScrollRequest++
+                return
+            }
             phoneResumeUsesBackMotion = false
             mobileExternalAppLaunched = false
             desktopExternalAppLaunched = false
@@ -1040,6 +1044,7 @@ fun Tile8LauncherApp(
     onPhonePageChanged: (Boolean) -> Unit = {},
     onDesktopStartSettled: (Boolean) -> Unit = {},
     homeRequest: Int = 0,
+    homeScrollRequest: Int = 0,
     completedHomeRequest: Int = -1,
     entranceRequest: Int = 0,
     entranceKind: StartEntranceKind = StartEntranceKind.RETURN,
@@ -1363,6 +1368,23 @@ fun Tile8LauncherApp(
             returnToStart(animate = !completedHomeReturn)
         }
     }
+    // Repeated presses while returning to index zero share one in-flight
+    // scroll. At zero this is a no-op, never an entrance replay.
+    var handledDesktopHomeScroll by remember(launcherMode) { mutableIntStateOf(homeScrollRequest) }
+    val latestHomeScrollRequest by rememberUpdatedState(homeScrollRequest)
+    val desktopHomeScrollPending = homeScrollRequest != handledDesktopHomeScroll
+    LaunchedEffect(launcherMode, desktopHomeScrollPending, entranceReady, currentScreen,
+        activeInAppTile, flipState.isRunning, tilesLoaded) {
+        if (launcherMode != LauncherUiMode.DESKTOP || !desktopHomeScrollPending ||
+            !entranceReady || !tilesLoaded || currentScreen != LauncherScreen.START ||
+            activeInAppTile != null || flipState.isRunning) return@LaunchedEffect
+        try {
+            if (startScroll.firstVisibleItemIndex != 0 || startScroll.firstVisibleItemScrollOffset != 0)
+                startScroll.animateScrollToItem(0, 0)
+        } finally {
+            handledDesktopHomeScroll = latestHomeScrollRequest
+        }
+    }
     LaunchedEffect(flipState.isRunning) {
         if (flipState.isRunning) showCharms = false
     }
@@ -1579,6 +1601,7 @@ fun Tile8LauncherApp(
                         appsRepository = appsRepository,
                         preparedRecentApps = null,
                         homeRequest = homeRequest,
+                        homeScrollRequest = homeScrollRequest,
                         entranceRequest = startEntranceRequest,
                         skipEntranceForRecovery = skipRecoveredEntrance,
                         launchingTileId = if (phoneLaunchActive)
@@ -1813,8 +1836,9 @@ fun Tile8LauncherApp(
             }
         }) {
         // The generated purple ribbons are valid tile artwork too, not only JPEGs.
-        val desktopTilePictureMode = LauncherFeatureStore.backgroundStyle(
-            context, LauncherUiMode.DESKTOP) == PhoneBackgroundStyle.TILE_PICTURE
+        val desktopBackgroundStyle = LauncherFeatureStore.backgroundStyle(
+            context, LauncherUiMode.DESKTOP)
+        val desktopTilePictureMode = desktopBackgroundStyle == PhoneBackgroundStyle.TILE_PICTURE
         if (!desktopTilePictureMode && entranceReady) WindowsWallpaper(
             wallpaperStyle = wallpaperStyle,
             enabled = wallpaperParallaxEnabled,
@@ -1831,6 +1855,11 @@ fun Tile8LauncherApp(
                 startWallpaperScrollPx * (1f - p) + appsOffset(appsScroll) * p
             },
         )
+        if (desktopBackgroundStyle == PhoneBackgroundStyle.FULL_SCREEN && entranceReady) {
+            Box(Modifier.fillMaxSize().graphicsLayer {
+                alpha = WallpaperParallax.panoramaDimAlpha(drawerProgress.floatValue)
+            }.background(androidx.compose.ui.graphics.Color.Black))
+        }
 
         Box(
             modifier = Modifier

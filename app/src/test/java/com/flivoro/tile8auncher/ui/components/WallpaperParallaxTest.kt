@@ -7,6 +7,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WallpaperParallaxTest {
+    @Test fun fullScreenDimTracksLivePanoramaAndClampsAtBothEnds() {
+        assertEquals(0f, WallpaperParallax.panoramaDimAlpha(0f), 0f)
+        assertEquals(.11f, WallpaperParallax.panoramaDimAlpha(.5f), .0001f)
+        assertEquals(.22f, WallpaperParallax.panoramaDimAlpha(1f), .0001f)
+        assertEquals(0f, WallpaperParallax.panoramaDimAlpha(-1f), 0f)
+        assertEquals(.22f, WallpaperParallax.panoramaDimAlpha(2f), .0001f)
+        assertEquals(0f, WallpaperParallax.panoramaDimAlpha(Float.NaN), 0f)
+        for (step in 100 downTo 0) {
+            assertEquals(.22f * step / 100f,
+                WallpaperParallax.panoramaDimAlpha(step / 100f), .0001f)
+        }
+    }
+
     @Test fun panoramaWallpaperTracksTheSameDirectionAtEightyPercentSpeed() {
         for (width in listOf(360f, 1080f, 2400f)) {
             var previous = Offset.Zero

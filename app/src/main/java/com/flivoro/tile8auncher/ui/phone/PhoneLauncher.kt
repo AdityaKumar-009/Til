@@ -425,6 +425,7 @@ fun PhoneLauncherSurface(
     onWallpaperScrollOffsetChanged: (Float) -> Unit = {},
     wallpaperParallaxEnabled: Boolean = appsRepository.getWallpaperParallaxEnabled(),
     skipEntranceForRecovery: Boolean = false,
+    homeScrollRequest: Int = 0,
 ) {
     var classicHomeTap by remember(mode) { mutableStateOf(0) }
     var classicHomeEntrance by remember(mode) { mutableStateOf(-1) }
@@ -556,6 +557,25 @@ fun PhoneLauncherSurface(
         mutableStateOf<Map<String, Int>>(emptyMap())
     }
     val startScroll = rememberScrollState()
+    var handledHomeScroll by remember(mode) { mutableIntStateOf(homeScrollRequest) }
+    val latestHomeScrollRequest by rememberUpdatedState(homeScrollRequest)
+    val homeScrollPending = homeScrollRequest != handledHomeScroll
+    LaunchedEffect(mode, homeScrollPending, showApps, interactionEnabled, isLaunching) {
+        if (!homeScrollPending || showApps || !interactionEnabled || isLaunching)
+            return@LaunchedEffect
+        try {
+            if (startScroll.value != 0) {
+                // Longer distances receive a slightly longer ease-out. The
+                // native scroll state drives both tile motion and parallax.
+                val durationMs = (300 + startScroll.value / densityScale / 8f)
+                    .roundToInt().coerceIn(300, 650)
+                startScroll.animateScrollTo(0, tween(durationMs,
+                    easing = androidx.compose.animation.core.FastOutSlowInEasing))
+            }
+        } finally {
+            handledHomeScroll = latestHomeScrollRequest
+        }
+    }
     val latestWallpaperScrollCallback by rememberUpdatedState(onWallpaperScrollOffsetChanged)
     LaunchedEffect(startScroll) {
         snapshotFlow { startScroll.value.toFloat() }.collect { latestWallpaperScrollCallback(it) }
@@ -1165,6 +1185,11 @@ fun PhoneLauncherSurface(
                     )
                 }
                 if (isTen) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .28f)))
+                // The extra contrast is applied only to the full-screen photo,
+                // never the tiles, labels or All Apps content above it.
+                Box(Modifier.fillMaxSize().graphicsLayer {
+                    alpha = WallpaperParallax.panoramaDimAlpha(panoramaProgress())
+                }.background(Color.Black))
             }
         }
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
