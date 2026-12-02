@@ -47,12 +47,13 @@ class PhoneHomeScrollTest {
         PhoneFolderStore.save(context, mode, emptyList())
         LauncherFeatureStore.setPhoneSmallColumns(context, mode, 4)
         val offset = AtomicInteger(0)
+        val navigationRequest = mutableIntStateOf(0)
         val repository = AppsRepository(context)
         try {
             compose.setContent {
                 MaterialTheme {
                     PhoneLauncherSurface(mode = mode, tiles = tiles, sections = emptyList(),
-                        appsRepository = repository, homeRequest = 0, entranceRequest = 0,
+                        appsRepository = repository, homeRequest = navigationRequest.intValue, entranceRequest = 0,
                         launchingTileId = null, isLaunching = false, interactionEnabled = true,
                         wallpaperStyle = 0, onWallpaperScrollOffsetChanged = { offset.set(it.toInt()) },
                         onLaunch = { _, _, _ -> }, onExitFinished = {},
@@ -62,17 +63,39 @@ class PhoneHomeScrollTest {
             fun tileCenter(index: Int): Offset = compose.onNodeWithTag(
                 "phone-start-tile-drag_fixture_$index", useUnmergedTree = true
             ).fetchSemanticsNode().boundsInRoot.center
-            val first = tileCenter(0)
-            val second = tileCenter(1)
             val root = compose.onRoot()
-            root.performTouchInput { down(first) }
-            // Real elapsed time is required: the hover clock runs without move events.
-            Thread.sleep(1100)
-            root.performTouchInput { moveTo(second) }
+            fun hoverFirstOverSecond() {
+                val first = tileCenter(0)
+                val second = tileCenter(1)
+                root.performTouchInput { down(first) }
+                // Real elapsed time is required: the hover clock runs without move events.
+                Thread.sleep(1100)
+                root.performTouchInput { moveTo(second) }
+                compose.waitUntil(timeoutMillis = 4000) {
+                    compose.onAllNodesWithTag("phone-folder-drop-ready", useUnmergedTree = true)
+                        .fetchSemanticsNodes().isNotEmpty()
+                }
+            }
+
+            hoverFirstOverSecond()
+            // Exit edit mode while a valid drop is armed. Releasing the old
+            // finger must not create the folder or persist a stale reorder.
+            compose.runOnIdle { navigationRequest.intValue++ }
             compose.waitUntil(timeoutMillis = 4000) {
                 compose.onAllNodesWithTag("phone-folder-drop-ready", useUnmergedTree = true)
-                    .fetchSemanticsNodes().isNotEmpty()
+                    .fetchSemanticsNodes().isEmpty() &&
+                    compose.onAllNodesWithTag("phone-tile-drag-handle", useUnmergedTree = true)
+                        .fetchSemanticsNodes().isEmpty()
             }
+            root.performTouchInput { up() }
+            compose.waitForIdle()
+            assertTrue("Closed edit session cannot create a folder",
+                PhoneFolderStore.read(context, mode).isEmpty())
+            assertEquals("Closed edit session cannot persist a reorder",
+                tiles.map { it.id }, PhoneLayoutStore.order(context, mode, emptyList()))
+
+            // A fresh long press must still be able to create the same folder.
+            hoverFirstOverSecond()
             root.performTouchInput { up() }
             compose.waitUntil(timeoutMillis = 4000) {
                 PhoneFolderStore.read(context, mode).any {
