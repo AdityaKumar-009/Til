@@ -1409,14 +1409,12 @@ fun PhoneLauncherSurface(
                             },
                             onClick = { tile, bounds ->
                                 if (editing != null) {
-                                    if (isClassicPhone) {
-                                        // Disco selects the newly tapped tile while staying
-                                        // in home edit mode, instead of closing the editor.
-                                        editing = if (tile.id.startsWith("phone_app_"))
-                                            "app:" + tile.id.removePrefix("phone_app_")
-                                        else tile.id
-                                        classicEditActivity++
-                                    } else editing = null
+                                    // Keep the edit session when switching tiles in
+                                    // either phone skin; an empty-space tap exits.
+                                    editing = if (tile.id.startsWith("phone_app_"))
+                                        "app:" + tile.id.removePrefix("phone_app_")
+                                    else tile.id
+                                    classicEditActivity++
                                 } else if (tile.id.startsWith("phone_folder_")) {
                                     openFolderId = tile.id.takeUnless { openFolderId == it }
                                 } else onLaunch(tile, bounds, LaunchOrigin.START)
@@ -3217,7 +3215,7 @@ private fun PhoneStartGrid(
         }
         Box(Modifier.fillMaxWidth().height((cell + gap) * heightRows + displacementHeight)
             .then(dragModifier)
-            .then(if (editingTileId != null && mode == LauncherUiMode.PHONE_8)
+            .then(if (editingTileId != null && mode != LauncherUiMode.DESKTOP)
                 Modifier.clickable(onClick = onExitEdit) else Modifier)) {
             // Picture pixels are part of each tile's transformed face below.
             // The empty grid and gutters remain black without a detached mask.
@@ -3436,8 +3434,7 @@ private fun PhoneStartGrid(
                                 renderedTile.copy(phonePictureCrop = pictureCrop), rect,
                             )
                         },
-                        onPressStart = if (mode == LauncherUiMode.PHONE_8 &&
-                            classicEditing && !isSelectedForEdit) {
+                        onPressStart = if (classicEditing && !isSelectedForEdit) {
                             { onClick(tile, Rect.Zero) }
                         } else null,
                         tiltEnabled = editingTileId == null,
