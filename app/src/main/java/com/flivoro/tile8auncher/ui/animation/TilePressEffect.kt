@@ -266,7 +266,9 @@ fun Modifier.metroTilePress(
             this.scaleY = scaleY.value
             this.rotationX = rotationX.value
             this.rotationY = rotationY.value
-            this.cameraDistance = 10f
+            // Keep perspective finite on every tile size. The touched corner
+            // recedes while its diagonal opposite rises, without near-plane clipping.
+            this.cameraDistance = maxOf(8f * size.width, 8f * size.height, 1f)
             this.transformOrigin = TransformOrigin(0.5f, 0.5f)
         }
 }

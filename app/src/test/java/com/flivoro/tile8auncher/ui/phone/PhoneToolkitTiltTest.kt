@@ -12,14 +12,29 @@ class PhoneToolkitTiltTest {
         assertEquals(25f, frame.depth, .0001f)
     }
 
-    @Test fun cornersFollowOriginalTwoAxisRotationAndZeroDepression() {
+    @Test fun oppositeCornersRecedeAndRiseWithZeroCenterDepression() {
         val a = PhoneToolkitTilt.at(0f, 0f, 100f, 200f)
         val b = PhoneToolkitTilt.at(100f, 200f, 100f, 200f)
-        assertTrue(a.rotationX < 0f && a.rotationY > 0f)
-        assertTrue(b.rotationX > 0f && b.rotationY < 0f)
+        assertTrue(a.rotationX > 0f && a.rotationY < 0f)
+        assertTrue(b.rotationX < 0f && b.rotationY > 0f)
         assertEquals(0f, a.depth, .0001f)
         assertEquals(-a.rotationX, b.rotationX, .0001f)
         assertEquals(-a.rotationY, b.rotationY, .0001f)
+    }
+
+    @Test fun everyPressedCornerHasNegativeDepthAndOppositeCornerRises() {
+        val w = 180f
+        val h = 120f
+        for (x in listOf(0f, w)) for (y in listOf(0f, h)) {
+            val frame = PhoneToolkitTilt.at(x, y, w, h)
+            val rx = Math.toRadians(frame.rotationX.toDouble())
+            val ry = Math.toRadians(frame.rotationY.toDouble())
+            fun z(px: Float, py: Float): Double =
+                -(px - w / 2) * kotlin.math.sin(ry) +
+                    (py - h / 2) * kotlin.math.sin(rx) * kotlin.math.cos(ry)
+            assertTrue(z(x, y) < 0)
+            assertTrue(z(w - x, h - y) > 0)
+        }
     }
 
     @Test fun releaseTimingsMatchToolkit() {

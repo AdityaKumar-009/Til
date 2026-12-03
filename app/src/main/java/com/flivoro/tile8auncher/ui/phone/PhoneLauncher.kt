@@ -1377,7 +1377,7 @@ fun PhoneLauncherSurface(
                                 }
                             },
                             onMergeTile = { fromId, toId ->
-                                if ((!isClassicPhone || (editing != null && !showApps)) &&
+                                if (editing != null && !showApps &&
                                     fromId in order && toId in order && fromId != toId) {
                                     val folderId = PhoneFolderStore.createOrAdd(
                                         context, mode, fromId, toId,
@@ -1397,12 +1397,11 @@ fun PhoneLauncherSurface(
                             onMoveTile = { fromId, toId ->
                                 val fromIndex = order.indexOf(fromId)
                                 val toIndex = order.indexOf(toId)
-                                if ((!isClassicPhone || (editing != null && !showApps)) &&
+                                if (editing != null && !showApps &&
                                     fromIndex >= 0 && toIndex >= 0 && fromIndex != toIndex) {
                                     val nextOrder = order.toMutableList()
                                     val tileId = nextOrder.removeAt(fromIndex)
-                                    val insertion = if (isClassicPhone) toIndex.coerceIn(0, nextOrder.size)
-                                        else nextOrder.indexOf(toId).coerceAtLeast(0)
+                                    val insertion = toIndex.coerceIn(0, nextOrder.size)
                                     nextOrder.add(insertion, tileId)
                                     saveOrder(nextOrder)
                                 }
@@ -2942,7 +2941,9 @@ private fun PhoneStartGrid(
             if (slotMovesForFolder(index)) expansionPx else 0f
 
         val cellStepPx = with(LocalDensity.current) { (cell + gap).toPx() }.coerceAtLeast(1f)
-        val classicRootDrag = mode == LauncherUiMode.PHONE_8 &&
+        // Both phone skins share the root gesture and the native vertical scroll.
+        // Inline folder children retain their separate drag-out handling.
+        val classicRootDrag = mode != LauncherUiMode.DESKTOP &&
             displayedFolder == null && onDragOutside == null
         val gridSidePx = side.value * density
         val gapPx = gap.value * density
@@ -2965,7 +2966,8 @@ private fun PhoneStartGrid(
                 val right = gridSidePx + (slot.column + slot.columns) * cellStepPx - gapPx
                 val top = slot.row * cellStepPx
                 val bottom = (slot.row + slot.rows) * cellStepPx - gapPx
-                val buttonRadius = classicUnit * density * 32f
+                val buttonRadius = if (mode == LauncherUiMode.PHONE_8) classicUnit * density * 32f
+                    else 22f * density
                 if ((point - Offset(right, top)).getDistance() <= buttonRadius ||
                     (point - Offset(right, bottom)).getDistance() <= buttonRadius)
                     null
@@ -3311,7 +3313,7 @@ private fun PhoneStartGrid(
                     // app launch/return interpolation is not modified.
                     val heldPosition = visibleClassicDrag?.takeIf { it.tileId == tile.id }?.topLeft
                     val reflowSpec = if (heldPosition != null) snap<androidx.compose.ui.unit.Dp>()
-                        else if (classicEditing && classicRootDrag) tween<androidx.compose.ui.unit.Dp>(
+                        else if (editingTileId != null && classicRootDrag) tween<androidx.compose.ui.unit.Dp>(
                             if (isSelectedForEdit) 100 else 250,
                             easing = androidx.compose.animation.core.CubicBezierEasing(.25f, .1f, .25f, 1f),
                         ) else spring(dampingRatio = Spring.DampingRatioNoBouncy,
@@ -3431,7 +3433,7 @@ private fun PhoneStartGrid(
                             classicEditing && !isSelectedForEdit) {
                             { onClick(tile, Rect.Zero) }
                         } else null,
-                        tiltEnabled = !(mode == LauncherUiMode.PHONE_8 && classicEditing),
+                        tiltEnabled = editingTileId == null,
                         onLongClick = {
                             onLongClick(
                                 if (tile.id.startsWith("phone_app_"))
@@ -3445,7 +3447,7 @@ private fun PhoneStartGrid(
                         val armed = progress >= 1f
                         // Draw the feedback above the dragged tile so it stays
                         // visible even when a large tile covers the drop target.
-                        val outline = if (armed) StartPersonalization.accentColor else Color.White
+                        val outline = Color.White
                         Box(Modifier.offset(x = tileLeft, y = displacedTop)
                             .size(width = cell * pos.columns + gap * (pos.columns - 1),
                                 height = cell * pos.rows + gap * (pos.rows - 1))
@@ -3493,21 +3495,19 @@ private fun PhoneStartGrid(
                                 try {
                                 detectDragGestures(
                                     onDragStart = {
-                                        if (mode == LauncherUiMode.PHONE_8) {
+                                        if (mode != LauncherUiMode.DESKTOP) {
                                             ownsClassicPointer = true
                                             latestEditPointer(true)
                                         }
                                     },
                                     onDrag = { change, amount ->
-                                        if (mode != LauncherUiMode.PHONE_8 ||
-                                            (latestSessionCheck?.invoke() ?: (latestEditId != null))) {
+                                        if (latestSessionCheck?.invoke() ?: (latestEditId != null)) {
                                             tileDragOffset += amount
                                         }
                                         change.consume()
                                     },
                                     onDragEnd = {
-                                        val moved = if (mode != LauncherUiMode.PHONE_8 ||
-                                            (latestSessionCheck?.invoke() ?: (latestEditId != null))) tileDragOffset
+                                        val moved = if (latestSessionCheck?.invoke() ?: (latestEditId != null)) tileDragOffset
                                             else Offset.Zero
                                         val fromSlot = slots[index]
                                         val currentCenterX = (fromSlot.column + fromSlot.columns * .5f) * cellStepPx + moved.x
