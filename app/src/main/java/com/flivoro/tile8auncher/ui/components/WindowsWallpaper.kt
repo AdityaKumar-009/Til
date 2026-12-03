@@ -76,6 +76,7 @@ fun PhoneTilePicture(
     val inheritedRedraw = LocalTileWallpaperRedraw.current
     val wallpaperOffset = LocalTileWallpaperOffset.current
     val windowProjection = LocalTileWallpaperWindowProjection.current
+    val maskProjection = LocalTileWallpaperMaskProjection.current
     val pageSpace = LocalTileWallpaperPageSpace.current
     var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     // Observe layout changes as well as the draw-phase animation clocks.
@@ -106,6 +107,7 @@ fun PhoneTilePicture(
     val paint = remember { Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG) }
     val shade = remember { Paint() }
     val shaderMatrix = remember { Matrix() }
+    val pressMask = remember { android.graphics.Path() }
     val origin = remember { IntArray(2) }
     androidx.compose.foundation.Canvas(modifier.onGloballyPositioned { measured ->
         coordinates = measured
@@ -145,11 +147,14 @@ fun PhoneTilePicture(
             // Do not concat an inverse onto the canvas: that moves the clip
             // and can be lost across Android RenderNodes. Only the shader moves.
             val checkpoint = native.save()
-            native.clipRect(0f, 0f, size.width, size.height)
-            native.drawRect(0f, 0f, size.width, size.height, paint)
+            // Press moves the aperture, never the shader or its bitmap.
+            pressMask.reset()
+            pressMask.addRect(0f, 0f, size.width, size.height, android.graphics.Path.Direction.CW)
+            maskProjection?.invoke(size.width, size.height)?.let { pressMask.transform(it) }
+            native.drawPath(pressMask, paint)
             if (overlay > 0f) {
                 shade.color = android.graphics.Color.argb((overlay * 255).toInt(), 0, 0, 0)
-                native.drawRect(0f, 0f, size.width, size.height, shade)
+                native.drawPath(pressMask, shade)
             }
             native.restoreToCount(checkpoint)
         }

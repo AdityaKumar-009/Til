@@ -13,6 +13,10 @@ internal val LocalTileWallpaperRedraw = staticCompositionLocalOf<() -> Unit> { {
 internal val LocalTileWallpaperOffset = staticCompositionLocalOf<() -> Offset> { { Offset.Zero } }
 
 /** A native canvas-projected launch face supplies its exact absolute transform. */
+// Press changes only the aperture; its bitmap stays in the unpressed plane.
+internal val LocalTileWallpaperMaskProjection =
+    staticCompositionLocalOf<((Float, Float) -> Matrix?)?> { null }
+
 internal val LocalTileWallpaperWindowProjection =
     staticCompositionLocalOf<((Float, Float) -> Matrix?)?> { null }
 

@@ -62,6 +62,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import com.flivoro.tile8auncher.ui.components.LocalTileWallpaperMaskProjection
 import com.flivoro.tile8auncher.ui.components.LocalTileWallpaperRedraw
 import com.flivoro.tile8auncher.ui.components.LocalTileWallpaperOffset
 import com.flivoro.tile8auncher.ui.components.WallpaperParallax
@@ -2832,7 +2833,8 @@ private fun PhoneStartGrid(
         packPhoneTiles(displayedFolder?.children.orEmpty().map(TileModel::size), columns)
             .maxOfOrNull { it.row + it.rows } ?: 0
     }
-    val classicEditing = mode == LauncherUiMode.PHONE_8 && editingTileId != null
+    // Both phone skins share the edit choreography; controls remain native.
+    val classicEditing = mode != LauncherUiMode.DESKTOP && editingTileId != null
     // Disco has a 500ms .home-menu-back-intro before its fully edited state.
     // The held tile grows to 112% during that phase, then settles at 105%.
     // Switching selection inside edit mode is immediate: it must NOT
@@ -2967,10 +2969,16 @@ private fun PhoneStartGrid(
                 val top = slot.row * cellStepPx
                 val bottom = (slot.row + slot.rows) * cellStepPx - gapPx
                 val buttonRadius = if (mode == LauncherUiMode.PHONE_8) classicUnit * density * 32f
-                    else 22f * density
-                if ((point - Offset(right, top)).getDistance() <= buttonRadius ||
-                    (point - Offset(right, bottom)).getDistance() <= buttonRadius)
-                    null
+                    else minOf(28f * density,
+                        (slot.columns * cellStepPx - gapPx) * .42f,
+                        (slot.rows * cellStepPx - gapPx) * .42f) + 5f * density
+                val hitsControl = if (mode == LauncherUiMode.PHONE_8)
+                    (point - Offset(right, top)).getDistance() <= buttonRadius ||
+                        (point - Offset(right, bottom)).getDistance() <= buttonRadius
+                else point.x >= right - buttonRadius && point.x <= right + buttonRadius * .5f &&
+                    (kotlin.math.abs(point.y - top) <= buttonRadius ||
+                        kotlin.math.abs(point.y - bottom) <= buttonRadius)
+                if (hitsControl) null
                 else slots.indices.firstOrNull { i ->
                     val s = slots[i]
                     val left = gridSidePx + s.column * cellStepPx
@@ -3238,7 +3246,6 @@ private fun PhoneStartGrid(
                             else -> .925f
                         },
                         animationSpec = when {
-                            mode != LauncherUiMode.PHONE_8 -> tween(250)
                             classicEditIntro -> tween(500, easing = LinearEasing)
                             isSelectedForEdit -> tween(
                                 250,
@@ -3478,16 +3485,10 @@ private fun PhoneStartGrid(
                             .graphicsLayer {
                                 translationX = tileDragOffset.x
                                 translationY = tileDragOffset.y
-                                if (mode == LauncherUiMode.PHONE_8) {
-                                    // Buttons and their input surface must follow
-                                    // the exact selected-tile scale, not float at
-                                    // the original unscaled grid-slot coordinates.
-                                    scaleX = editScale
-                                    scaleY = editScale
-                                }
+                                // Both skins' controls follow the exact face scale.
+                                scaleX = editScale
+                                scaleY = editScale
                             }
-                            .then(if (mode == LauncherUiMode.PHONE_8) Modifier
-                                else Modifier.border(2.dp, Color.White))
                             .testTag("phone-tile-drag-handle")
                             .pointerInput(editKey, slots, cellStepPx, interactionEnabled, classicRootDrag) {
                                 if (!interactionEnabled || isLaunching || classicRootDrag) return@pointerInput
@@ -3608,19 +3609,24 @@ private fun PhoneStartGrid(
                                     )
                                 }
                             } else {
-                                Box(Modifier.align(Alignment.TopEnd)
-                                    .offset(x = 8.dp, y = (-8).dp)
-                                    .size(28.dp).background(Color.White, CircleShape)
-                                    .clickable { onUnpinTile(editKey) },
+                                // The outline is a separate rear layer, never
+                                // painted over the controls. Keep both touch
+                                // targets within the tile even at compact sizes.
+                                val controlSize = minOf(28.dp,
+                                    (cell * pos.columns + gap * (pos.columns - 1)) * .42f,
+                                    (cell * pos.rows + gap * (pos.rows - 1)) * .42f)
+                                Box(Modifier.fillMaxSize().border(2.dp, Color.White))
+                                Box(Modifier.align(Alignment.TopEnd).padding(2.dp)
+                                    .zIndex(1f).size(controlSize).background(Color.White, CircleShape)
+                                    .clickable { onUnpinTile(editKey) }.testTag("mobile-tile-unpin"),
                                     contentAlignment = Alignment.Center) {
-                                    Text("×", color = Color.Black, fontSize = 22.sp)
+                                    Text("×", color = Color.Black, fontSize = (controlSize.value * .78f).sp)
                                 }
-                                Box(Modifier.align(Alignment.BottomEnd)
-                                    .offset(x = 8.dp, y = 8.dp)
-                                    .size(28.dp).background(Color.White, CircleShape)
-                                    .clickable { onResizeTile(editKey) },
+                                Box(Modifier.align(Alignment.BottomEnd).padding(2.dp)
+                                    .zIndex(1f).size(controlSize).background(Color.White, CircleShape)
+                                    .clickable { onResizeTile(editKey) }.testTag("mobile-tile-resize"),
                                     contentAlignment = Alignment.Center) {
-                                    Text("↘", color = Color.Black, fontSize = 19.sp)
+                                    Text("↘", color = Color.Black, fontSize = (controlSize.value * .68f).sp)
                                 }
                             }
                         }
@@ -4022,11 +4028,14 @@ private fun PhoneTile(
         backgroundAlpha = tileOpacity,
         backgroundContent = if (tilePictureContent != null) {
             {
-                tilePictureContent { width, height ->
-                    inversePhonePhotoProjection(
-                        retreatMatrix(), photoTransforms.story?.invoke(width, height),
-                        nativePhotoMatrix(width, height), photoTransforms.press?.invoke(width, height),
-                    )
+                CompositionLocalProvider(LocalTileWallpaperMaskProjection provides
+                    { width, height -> photoTransforms.press?.invoke(width, height) }) {
+                    tilePictureContent { width, height ->
+                        inversePhonePhotoProjection(
+                            retreatMatrix(), photoTransforms.story?.invoke(width, height),
+                            nativePhotoMatrix(width, height),
+                        )
+                    }
                 }
             }
         } else if (brandedBackground != null) {
@@ -4046,8 +4055,15 @@ private fun PhoneTile(
                 )
             }
         } else null,
-        // Native glyphs and labels remain attached to the tile face throughout its turn.
-        innerModifier = Modifier,
+        // The photo shader remains on its stationary plane. Only the
+        // aperture and foreground are projected during a press.
+        innerModifier = if (tilePictureContent != null) Modifier.drawWithContent {
+            val canvas = drawContext.canvas.nativeCanvas
+            val save = canvas.save()
+            photoTransforms.press?.invoke(size.width, size.height)?.let { canvas.concat(it) }
+            drawContent()
+            canvas.restoreToCount(save)
+        } else Modifier,
         modifier = modifier
             .then(if (tilePictureContent != null) Modifier.drawWithContent {
                 val canvas = drawContext.canvas.nativeCanvas

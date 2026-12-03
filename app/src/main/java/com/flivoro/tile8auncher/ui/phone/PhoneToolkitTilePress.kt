@@ -167,11 +167,11 @@ internal fun Modifier.phoneToolkitTilePress(
         // Use the identical projection for solid and photo tiles. This avoids
         // renderer-dependent rotation conventions and keeps the photo inverse
         // sampling aligned with the actual pressed face.
-        .drawWithContent {
+        .then(if (photoTransforms == null) Modifier.drawWithContent {
             val canvas = drawContext.canvas.nativeCanvas
             val save = canvas.save()
             canvas.concat(photoPressMatrix(size.width, size.height))
             drawContent()
             canvas.restoreToCount(save)
-        }
+        } else Modifier)
 }
