@@ -49,7 +49,7 @@ import com.flivoro.tile8auncher.data.TileSize
  * - SMALL keeps the original dynamic 3D tilt up to about ±10° and 0.96 scale.
  * - MEDIUM/WIDE/LARGE normalize that deformation to the same physical edge movement as SMALL,
  *   preventing larger tiles from looking disproportionately crushed.
- * - Perspective camera distance: 10f
+ * - Perspective camera distance scales with tile dimensions.
  * - Seamless gesture integration with scroll container (no lag during scrolling).
  */
 class TileCoordinatesHolder {
@@ -66,6 +66,8 @@ fun Modifier.metroTilePress(
     onLayoutShift: (delta: Offset) -> Unit = {},
     onDragEnd: () -> Unit = {},
     onDragCancel: () -> Unit = onDragEnd,
+    onWallpaperFrame: ((() -> Unit) -> Unit)? = null,
+    onPhotoPressProjection: (((Float, Float) -> android.graphics.Matrix) -> Unit)? = null,
 ): Modifier = composed {
     val coordsHolder = remember { TileCoordinatesHolder() }
     val density = LocalDensity.current
@@ -120,6 +122,18 @@ fun Modifier.metroTilePress(
         ),
         label = "TileRotY",
     )
+
+    onWallpaperFrame?.invoke {
+        scaleX.value; scaleY.value; rotationX.value; rotationY.value; Unit
+    }
+
+    onPhotoPressProjection?.invoke { width, height ->
+        com.flivoro.tile8auncher.ui.phone.phonePhotoPlane(
+            width, height, scale = scaleX.value, scaleY = scaleY.value,
+            rotationX = rotationX.value, rotationY = rotationY.value,
+            cameraDistance = maxOf(8f * width, 8f * height, 1f),
+        )
+    }
 
     fun clearPressedVisual() {
         isPressed = false
@@ -256,14 +270,16 @@ fun Modifier.metroTilePress(
                 }
             }
         }
-        .graphicsLayer {
+        .then(if (onPhotoPressProjection == null) Modifier.graphicsLayer {
             this.scaleX = scaleX.value
             this.scaleY = scaleY.value
             this.rotationX = rotationX.value
             this.rotationY = rotationY.value
-            this.cameraDistance = 10f
+            // Keep perspective finite on every tile size. The touched corner
+            // recedes while its diagonal opposite rises, without near-plane clipping.
+            this.cameraDistance = maxOf(8f * size.width, 8f * size.height, 1f)
             this.transformOrigin = TransformOrigin(0.5f, 0.5f)
-        }
+        } else Modifier)
 }
 
 internal data class TilePressTransform(

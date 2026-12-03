@@ -23,15 +23,14 @@
         <activity
             android:name=".features.WidgetPickerActivity"
             android:exported="false"
-            android:theme="@style/Theme.Tile8Launcher" />
+            android:theme="@style/Theme.Tile8Launcher.WidgetSheet" />
 
         <activity
             android:name=".MainActivity"
             android:enableOnBackInvokedCallback="false"
             android:exported="true"
             android:launchMode="singleTask"
-            android:clearTaskOnLaunch="true"
-            android:stateNotNeeded="true"
+            android:alwaysRetainTaskState="true"
             android:windowSoftInputMode="adjustPan">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

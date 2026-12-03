@@ -1,6 +1,7 @@
 package com.flivoro.tile8auncher.ui.components
 
 import kotlin.math.max
+import androidx.compose.ui.geometry.Offset
 
 /**
  * Scroll-to-translation and crop math for Windows-style Start wallpaper layers.
@@ -14,6 +15,27 @@ internal object WallpaperParallax {
     const val RIBBON_RATE = 0.065f
     const val HIGHLIGHT_RATE = 0.11f
     const val IMAGE_RATE = 0.08f
+    // Follow 80% of the phone page's horizontal travel while preserving a
+    // 20% relative depth difference. Vertical scrolling retains IMAGE_RATE.
+    const val PANORAMA_RATE = .80f
+    const val PANORAMA_DIM_ALPHA = .40f
+
+    /** Extra black scrim on full-screen wallpaper, driven by the live page. */
+    fun panoramaDimAlpha(progress: Float): Float =
+        (progress.takeIf { it.isFinite() } ?: 0f).coerceIn(0f, 1f) * PANORAMA_DIM_ALPHA
+
+    /** Same signed displacement as the page, at a fraction of its speed. */
+    fun panoramaOffset(enabled: Boolean, pageTranslationPx: Float): Offset =
+        if (enabled && pageTranslationPx.isFinite())
+            Offset(pageTranslationPx * PANORAMA_RATE, 0f)
+        else Offset.Zero
+
+    // Phone scrolling is independent of Desktop's horizontal scroll world.
+    fun tilePlaneOffset(enabled: Boolean, scrollOffsetPx: Float, vertical: Boolean): Offset {
+        if (!enabled || !scrollOffsetPx.isFinite()) return Offset.Zero
+        return if (vertical) Offset(0f, -scrollOffsetPx * IMAGE_RATE)
+        else Offset(translationX(scrollOffsetPx, IMAGE_RATE), 0f)
+    }
 
     private const val FALLBACK_VIEWPORT_WIDTH_PX = 1080f
     private const val FALLBACK_MAX_TRAVEL = 0.20f

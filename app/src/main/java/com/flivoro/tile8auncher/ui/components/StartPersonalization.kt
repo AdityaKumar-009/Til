@@ -10,6 +10,16 @@ import androidx.compose.ui.graphics.Color
 import com.flivoro.tile8auncher.R
 import com.flivoro.tile8auncher.ui.theme.WindowsColors
 import kotlin.math.max
+import android.net.Uri
+import android.widget.Toast
+import com.flivoro.tile8auncher.features.LauncherFeatureStore
+import com.flivoro.tile8auncher.features.LauncherUiMode
+import com.flivoro.tile8auncher.features.PhoneBackgroundStyle
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.min
 
 /** Persistent accent color used by the All Apps icon containers. */
@@ -27,6 +37,12 @@ internal object StartPersonalization {
     private val accentState = mutableStateOf(Color(DEFAULT_ACCENT_ARGB))
     private val wallpaperAccentState = mutableStateOf(Color(DEFAULT_ACCENT_ARGB))
     private val customWallpaperUriState = mutableStateOf<String?>(null)
+    private val wallpaperImportScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var wallpaperSelectionGeneration = 0L
+    private val pendingCropState = mutableStateOf<PendingWallpaperCrop?>(null)
+    private val cropBusyState = mutableStateOf(false)
+    val pendingWallpaperCrop: PendingWallpaperCrop? get() = pendingCropState.value
+    val wallpaperCropBusy: Boolean get() = cropBusyState.value
     private val customWallpaperOverlayState = mutableStateOf(0.24f)
 
     val accentColor: Color get() = accentState.value
@@ -78,8 +94,103 @@ internal object StartPersonalization {
     }
 
 
+    fun enablePictureIfHidden(context: Context, mode: LauncherUiMode) {
+        if (LauncherFeatureStore.backgroundStyle(context, mode) == PhoneBackgroundStyle.NO_WALLPAPER) {
+            LauncherFeatureStore.setBackgroundStyle(context, mode,
+                if (mode == LauncherUiMode.PHONE_8) PhoneBackgroundStyle.TILE_PICTURE
+                else PhoneBackgroundStyle.FULL_SCREEN)
+        }
+    }
+
+    // Stage the original in private storage before opening the editor. No
+    // active preference changes until the user explicitly applies a crop.
+    fun prepareWallpaperCrop(context: Context, sourceUri: Uri, mode: LauncherUiMode) {
+        ensureLoaded(context)
+        val app = context.applicationContext
+        cancelWallpaperCrop(app)
+        val generation = ++wallpaperSelectionGeneration
+        cropBusyState.value = true
+        wallpaperImportScope.launch {
+            val staged = withContext(Dispatchers.IO) {
+                val uri = LauncherImageCache.importWallpaper(app, sourceUri)
+                if (uri == null) null else {
+                    val bitmap = LauncherImageCache.getOrDecode(app, uri)
+                    if (bitmap == null) {
+                        LauncherImageCache.retireImportedWallpaper(app, uri)
+                        null
+                    } else PendingWallpaperCrop(uri, bitmap, mode)
+                }
+            }
+            if (generation != wallpaperSelectionGeneration) {
+                staged?.let { LauncherImageCache.retireImportedWallpaper(app, it.uri) }
+                return@launch
+            }
+            cropBusyState.value = false
+            pendingCropState.value = staged
+            if (staged == null) Toast.makeText(app,
+                "Couldn't open this image. Try another photo.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun cancelWallpaperCrop(context: Context) {
+        wallpaperSelectionGeneration++
+        pendingCropState.value?.let { LauncherImageCache.retireImportedWallpaper(context, it.uri) }
+        pendingCropState.value = null
+        cropBusyState.value = false
+    }
+
+    fun applyWallpaperCrop(context: Context, crop: WallpaperCropSpec, aspect: Float) {
+        val pending = pendingCropState.value ?: return
+        if (cropBusyState.value) return
+        val app = context.applicationContext
+        val generation = ++wallpaperSelectionGeneration
+        cropBusyState.value = true
+        wallpaperImportScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                LauncherImageCache.saveWallpaperCrop(app, pending.bitmap, crop, aspect)
+            }
+            if (generation != wallpaperSelectionGeneration) {
+                saved?.let { LauncherImageCache.retireImportedWallpaper(app, it) }
+                return@launch
+            }
+            cropBusyState.value = false
+            if (saved == null) {
+                Toast.makeText(app, "Couldn't save the selected crop. Try again.", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            pendingCropState.value = null
+            setCustomWallpaperUri(app, saved)
+            enablePictureIfHidden(app, pending.mode)
+            LauncherImageCache.retireImportedWallpaper(app, pending.uri)
+        }
+    }
+
+    // Non-interactive import retained for existing programmatic callers.
+    // Survive disposal of Settings during a gallery round trip.
+    fun importCustomWallpaper(context: Context, sourceUri: Uri, mode: LauncherUiMode) {
+        ensureLoaded(context)
+        val app = context.applicationContext
+        val generation = ++wallpaperSelectionGeneration
+        wallpaperImportScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                LauncherImageCache.importWallpaper(app, sourceUri)
+            }
+            if (generation != wallpaperSelectionGeneration) {
+                saved?.let { LauncherImageCache.retireImportedWallpaper(app, it) }
+                return@launch
+            }
+            if (saved == null) {
+                Toast.makeText(app, "Couldn't open this image. Try another photo.", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            setCustomWallpaperUri(app, saved)
+            enablePictureIfHidden(app, mode)
+        }
+    }
+
     fun setCustomWallpaperUri(context: Context, uri: String?) {
         ensureLoaded(context)
+        cancelWallpaperCrop(context)
         val normalized = uri?.takeIf(String::isNotBlank)
         val previous = customWallpaperUriState.value
         customWallpaperUriState.value = normalized

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -21,21 +22,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -57,6 +60,19 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.min
 import kotlin.math.cbrt
 import kotlin.math.roundToInt
+
+/** Optional capture modifier for the actual source icon in a borrowed phone face.
+ * Its own scale/tint/glyph are retained; Story and native phone paths do not use it. */
+internal val LocalDesktopFlipLogoCapture = staticCompositionLocalOf<Modifier> { Modifier }
+
+private fun sourceLogoBounds(coordinates: LayoutCoordinates, origin: Offset): Rect {
+    val w = coordinates.size.width.toFloat()
+    val h = coordinates.size.height.toFloat()
+    val corners = listOf(Offset.Zero, Offset(w, 0f), Offset(w, h), Offset(0f, h))
+        .map { coordinates.localToWindow(it) - origin }
+    return Rect(corners.minOf { it.x }, corners.minOf { it.y },
+        corners.maxOf { it.x }, corners.maxOf { it.y })
+}
 
 /** A single rotating plane, viewed from the center of the launcher window. */
 @Composable
@@ -117,8 +133,10 @@ fun FlipLaunchOverlay(
                 )
                 // A completed Animatable value is not proof that its final frame was drawn.
                 // Let that frame be submitted before another Activity can cover this window.
-                snapshotFlow { finalFrameDrawn }.first { it }
-                withFrameNanos { }
+                withTimeoutOrNull(300L) {
+                    snapshotFlow { finalFrameDrawn }.first { it }
+                    withFrameNanos { }
+                }
                 finishForward()
             }
 
@@ -143,10 +161,10 @@ fun FlipLaunchOverlay(
                 // the source face while Android returns. A face-specific draw
                 // acknowledgment must never hold the launcher hostage. Prefer
                 // the painted frame, but always release the reverse on completion.
-                withTimeoutOrNull(240L) {
+                withTimeoutOrNull(300L) {
                     snapshotFlow { sourceFrameDrawn }.first { it }
+                    withFrameNanos { }
                 }
-                withFrameNanos { }
                 finishReverse(latestReverseReason ?: FlipReverseReason.BACK)
             }
         }
@@ -181,10 +199,35 @@ fun FlipLaunchOverlay(
         val frontPoints = remember { FloatArray(8) }
         val backPoints = remember { FloatArray(8) }
         val logoPoints = remember { FloatArray(8) }
+        val logoRect = remember { FloatArray(8) }
         var sourceLogo by remember(state.sourceTile?.id, state.sourceBounds) { mutableStateOf<Rect?>(null) }
-        val sharedLogo = sourceFace == null && !allApps &&
-            destinationContent == null && tile.tileType !in listOf(
-            TileType.CLOCK, TileType.CALENDAR, TileType.DESKTOP)
+        // Any source template that supplies a logo can share its artwork.
+        // Live-content templates without a logo slot retain the normal
+        // destination renderer as a fallback.
+        val sharedLogo = !modern && !allApps && destinationContent == null
+        val capturedLogo = rememberGraphicsLayer()
+        var logoRecorded by remember(tile.id, state.sourceBounds) { mutableStateOf(false) }
+        val captureModifier = if (sharedLogo) Modifier
+            .onGloballyPositioned { coordinates ->
+                // Freeze measured geometry with its recorded artwork. Layout
+                // callbacks from a later frame must not move the same icon.
+                if (!logoRecorded) {
+                    val measured = sourceLogoBounds(coordinates, windowOrigin)
+                    if (measured.width > 0f && measured.height > 0f) sourceLogo = measured
+                }
+            }
+            .drawWithContent {
+                if (sourceLogo == null) {
+                    drawContent()
+                } else {
+                    // Record the actual glyph or bitmap, without the tile's outer
+                    // projective canvas. Both faces reuse this one display list.
+                    if (!logoRecorded) {
+                        capturedLogo.record { this@drawWithContent.drawContent() }
+                        logoRecorded = true
+                    }
+                }
+            } else Modifier
         val frontRect = remember(source.width, source.height) {
             floatArrayOf(0f, 0f, source.width, 0f, source.width, source.height, 0f, source.height)
         }
@@ -215,6 +258,14 @@ fun FlipLaunchOverlay(
             }
         }
         fun frame(): LaunchFrame = currentFrame
+        fun photoWindowProjection(points: FloatArray): Matrix? {
+            val projected = FloatArray(8)
+            frame().quad.writeTo(projected)
+            val matrix = Matrix()
+            if (!matrix.setPolyToPoly(points, 0, projected, 0, 4)) return null
+            matrix.postTranslate(windowOrigin.x, windowOrigin.y)
+            return matrix
+        }
 
         Box(Modifier.fillMaxSize().onGloballyPositioned { windowOrigin = it.positionInWindow() }) {
             // Both faces have fixed layout dimensions. Progress is read only during
@@ -229,6 +280,10 @@ fun FlipLaunchOverlay(
                 frame = ::frame, visible = { it.isFrontFace && !modern && !allApps },
                 onDrawn = { if (progress.value <= 0f) sourceFrameDrawn = true },
             )
+            CompositionLocalProvider(
+                LocalTileWallpaperWindowProjection provides { _, _ -> photoWindowProjection(frontRect) },
+                LocalDesktopFlipLogoCapture provides captureModifier,
+            ) {
             if (sourceFace != null) {
                 sourceFace(physicalSource)
             } else {
@@ -250,12 +305,9 @@ fun FlipLaunchOverlay(
                             )
                         }
                     } else null,
-                    logoModifier = if (sharedLogo) Modifier
-                        .onGloballyPositioned {
-                            sourceLogo = it.boundsInWindow().translate(-windowOrigin)
-                        }
-                        .alpha(0f) else Modifier,
+                    logoModifier = captureModifier,
                 )
+            }
             }
             val iconSize = with(density) { (min(width, height) * .20f).toDp() }
                 .coerceIn(48.dp, 104.dp)
@@ -271,34 +323,62 @@ fun FlipLaunchOverlay(
                     .background(state.accentColor),
                 contentAlignment = Alignment.Center,
             ) {
+                if (modern && state.sourcePictureMode && !allApps) {
+                    CompositionLocalProvider(LocalTileWallpaperWindowProjection provides
+                        { _, _ -> photoWindowProjection(backRect) }) {
+                        PhoneTilePicture(
+                            modifier = Modifier.fillMaxSize().graphicsLayer {
+                                alpha = 1f - sourceColorArrival(progress.value)
+                            },
+                            wallpaperStyle = state.sourceWallpaperStyle,
+                            tileLeftPx = 0f, tileTopPx = 0f, gridWidthPx = width, gridHeightPx = height,
+                        )
+                    }
+                }
                 if (destinationContent != null) {
                     destinationContent()
-                } else if (destinationIcon != null) {
-                    destinationIcon(Modifier.size(iconSize))
-                } else if (!sharedLogo) when {
-                    tile.iconGlyph.isNotEmpty() && tile.iconGlyph != "app" -> MetroIcon(tile.iconGlyph, color = Color.White, size = iconSize)
-                    state.appIcon != null -> Image(state.appIcon, tile.title, Modifier.size(iconSize))
-                    else -> MetroIcon("app", color = Color.White, size = iconSize)
+                } else {
+                    // Draw-phase ownership prevents one frame with both the
+                    // fallback icon and the captured source logo visible.
+                    Box(Modifier.size(iconSize).graphicsLayer {
+                        alpha = if (sharedLogo && logoRecorded) 0f else 1f
+                    }, contentAlignment = Alignment.Center) {
+                        if (destinationIcon != null) {
+                            destinationIcon(Modifier.fillMaxSize())
+                        } else when {
+                            tile.iconGlyph.isNotEmpty() && tile.iconGlyph != "app" -> MetroIcon(tile.iconGlyph, color = Color.White, size = iconSize)
+                            state.appIcon != null -> Image(state.appIcon, tile.title, Modifier.fillMaxSize())
+                            else -> MetroIcon("app", color = Color.White, size = iconSize)
+                        }
+                    }
                 }
             }
             if (sharedLogo) {
-                // This is the same drawable for the entire turn. Replacing two
-                // independently scaled face icons at the edge caused a size reset.
-                val logoSizePx = with(density) { iconSize.toPx() }
-                val logoRect = remember(logoSizePx) {
-                    floatArrayOf(0f, 0f, logoSizePx, 0f, logoSizePx, logoSizePx, 0f, logoSizePx)
-                }
-                Box(Modifier.size(iconSize)
-                    .projectedFace(logoMatrix, logoRect, logoPoints,
-                        frame = ::frame, visible = { sourceLogo != null },
-                        quad = { current -> WindowsLaunchMotion.logoQuad(current, source,
-                            width, height, sourceLogo ?: Rect.Zero, logoSizePx) })) {
-                    when {
-                        tile.iconGlyph.isNotEmpty() && tile.iconGlyph != "app" -> MetroIcon(tile.iconGlyph, color = Color.White, size = iconSize)
-                        state.appIcon != null -> Image(state.appIcon, tile.title, Modifier.fillMaxSize())
-                        else -> MetroIcon("app", color = Color.White, size = iconSize)
+                // A single captured icon, measured in the source face's local
+                // coordinates, is rendered above both material faces. Use the
+                // actual layer dimensions, not an independently sized splash.
+                Box(Modifier.fillMaxSize().drawWithContent {
+                    val artwork = sourceLogo
+                    if (!logoRecorded || artwork == null ||
+                        capturedLogo.size.width <= 0 || capturedLogo.size.height <= 0) return@drawWithContent
+                    val current = frame()
+                    val quad = WindowsLaunchMotion.continuousLogoQuad(
+                        current, source, width, height, artwork)
+                    if (quad.bounds.width <= .05f) return@drawWithContent
+                    val layerW = capturedLogo.size.width.toFloat()
+                    val layerH = capturedLogo.size.height.toFloat()
+                    logoRect[2] = layerW; logoRect[4] = layerW
+                    logoRect[5] = layerH; logoRect[7] = layerH
+                    quad.writeTo(logoPoints)
+                    logoMatrix.reset()
+                    if (logoMatrix.setPolyToPoly(logoRect, 0, logoPoints, 0, 4)) {
+                        val native = drawContext.canvas.nativeCanvas
+                        val checkpoint = native.save()
+                        native.concat(logoMatrix)
+                        drawLayer(capturedLogo)
+                        native.restoreToCount(checkpoint)
                     }
-                }
+                })
             }
         }
     }

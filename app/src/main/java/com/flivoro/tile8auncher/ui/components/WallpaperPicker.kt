@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.flivoro.tile8auncher.R
 import com.flivoro.tile8auncher.data.AppsRepository
+import com.flivoro.tile8auncher.features.LauncherFeatureStore
 import com.flivoro.tile8auncher.ui.lockscreen.WindowsLockScreenPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -58,8 +59,7 @@ internal fun WallpaperPicker(
     val context = LocalContext.current
     val resources = context.resources
     StartPersonalization.ensureLoaded(context)
-    val pickerScope = rememberCoroutineScope()
-
+ 
     var lockScreenEnabled by remember {
         mutableStateOf(WindowsLockScreenPreferences.isEnabled(context))
     }
@@ -88,18 +88,9 @@ internal fun WallpaperPicker(
     val startWallpaperPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
     ) { uri ->
-        if (uri != null) pickerScope.launch {
-            val savedUri = withContext(Dispatchers.IO) {
-                LauncherImageCache.importWallpaper(context, uri)
-            }
-            if (savedUri != null) {
-                StartPersonalization.setCustomWallpaperUri(context, savedUri)
-            } else {
-                Toast.makeText(
-                    context, "Couldn't open this image. Try another photo.",
-                    Toast.LENGTH_LONG,
-                ).show()
-            }
+        if (uri != null) {
+            StartPersonalization.prepareWallpaperCrop(
+                context, uri, LauncherFeatureStore.launcherUiMode(context))
         }
     }
 
@@ -126,7 +117,7 @@ internal fun WallpaperPicker(
     Text("Start background", color = Color(0xFF5133AB), fontSize = 20.sp)
     Spacer(Modifier.height(6.dp))
     Text(
-        "Choose a Windows background below or use your own picture. A dark overlay can improve tile contrast.",
+        "Choose a Windows background or select your own picture, adjust its crop, then apply it.",
         color = Color(0xFF666666),
         fontSize = 12.sp,
         lineHeight = 16.sp,
@@ -150,7 +141,11 @@ internal fun WallpaperPicker(
                 color = Color(0xFF5133AB),
                 modifier = Modifier
                     .border(1.dp, Color(0xFF5133AB))
-                    .clickable { StartPersonalization.setCustomWallpaperUri(context, null) }
+                    .clickable {
+                        StartPersonalization.setCustomWallpaperUri(context, null)
+                        StartPersonalization.enablePictureIfHidden(context,
+                            LauncherFeatureStore.launcherUiMode(context))
+                    }
                     .padding(horizontal = 14.dp, vertical = 9.dp),
             )
         }
@@ -196,6 +191,8 @@ internal fun WallpaperPicker(
                                 role = Role.RadioButton,
                                 onClick = {
                                     StartPersonalization.setCustomWallpaperUri(context, null)
+                                    StartPersonalization.enablePictureIfHidden(context,
+                                        LauncherFeatureStore.launcherUiMode(context))
                                     onSelect(index)
                                 },
                             )

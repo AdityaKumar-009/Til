@@ -36,6 +36,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import com.flivoro.tile8auncher.ui.phone.PhonePhotoTransforms
+import com.flivoro.tile8auncher.ui.phone.phonePhotoPlane
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -51,6 +54,7 @@ import com.flivoro.tile8auncher.ui.animation.FlipAnimationState
 import com.flivoro.tile8auncher.ui.animation.FlipReverseReason
 import com.flivoro.tile8auncher.ui.animation.LaunchOrigin
 import com.flivoro.tile8auncher.ui.animation.StoryLaunchMotion
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.first
 import kotlin.math.roundToInt
 import kotlin.math.abs
@@ -127,14 +131,16 @@ internal fun Modifier.storyLaunchActor(
     id: String,
     origin: LaunchOrigin,
     sourceCandidate: Boolean = true,
+    photoTransforms: PhonePhotoTransforms? = null,
 ): Modifier {
+    photoTransforms?.story = null
     val scene = LocalStoryLaunchScene.current ?: return this
     if (scene.state.origin != origin) return this
     var bounds by remember(id) { mutableStateOf(Rect.Zero) }
     val potentialSource = sourceCandidate && scene.isSelected(id) &&
         scene.state.sourceBounds.width > 1f && scene.state.sourceBounds.height > 1f
     val token = remember(scene, id) { Any() }
-    val capturedLayer = if (potentialSource) rememberGraphicsLayer() else null
+    val capturedLayer = if (potentialSource && !scene.state.sourcePictureMode) rememberGraphicsLayer() else null
     val measured = this.onGloballyPositioned {
         bounds = Rect(it.positionInWindow(), Size(it.size.width.toFloat(), it.size.height.toFloat()))
         // Claim the source as soon as Android lays it out. Relying on a
@@ -157,7 +163,25 @@ internal fun Modifier.storyLaunchActor(
     }
     fun ownsSource(): Boolean = potentialSource && (scene.sourceOwner === token ||
         (scene.sourceOwner == null && scene.matchesSourceBounds(bounds)))
+    fun photoStoryMatrix(width: Float, height: Float): android.graphics.Matrix {
+        val viewport = scene.viewport
+        if (ownsSource() || viewport.width <= 1f || viewport.height <= 1f)
+            return android.graphics.Matrix()
+        val motion = StoryLaunchMotion.neighborAtTravel(
+            scene.state.masterLaunchAnimation, scene.traveledPhase, bounds,
+            StoryLaunchMotion.source(
+                scene.capturedSourceBounds.takeIf { it.width > 0f } ?: scene.state.sourceBounds,
+                viewport), viewport, returning = scene.returning)
+        return phonePhotoPlane(width, height, motion.scale, motion.rotationX,
+            motion.rotationY, motion.rotationZ, motion.pivotX, motion.pivotY,
+            motion.x, motion.y, maxOf(viewport.width * 3f, viewport.height * 2f))
+    }
+    photoTransforms?.story = ::photoStoryMatrix
+    // Neighbor projection happens inside this layer for photo tiles. Avoid
+    // an intermediate offscreen clip at the original, unmoved tile rectangle.
     return measured.graphicsLayer {
+        if (photoTransforms != null && !ownsSource())
+            compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
         val viewport = scene.viewport
         if (ownsSource()) {
             // Blend the animated face into the very SAME physical source cell
@@ -191,15 +215,17 @@ internal fun Modifier.storyLaunchActor(
                     scene.capturedSourceBounds.takeIf { it.width > 0f } ?: scene.state.sourceBounds, viewport), viewport,
                 returning = scene.returning)
             alpha = motion.alpha
-            translationX = motion.x
-            translationY = motion.y
-            scaleX = motion.scale
-            scaleY = motion.scale
-            rotationX = motion.rotationX
-            rotationY = motion.rotationY
-            rotationZ = motion.rotationZ
-            transformOrigin = TransformOrigin(motion.pivotX, motion.pivotY)
-            cameraDistance = maxOf(viewport.width * 3f, viewport.height * 2f)
+            if (photoTransforms == null) {
+                translationX = motion.x
+                translationY = motion.y
+                scaleX = motion.scale
+                scaleY = motion.scale
+                rotationX = motion.rotationX
+                rotationY = motion.rotationY
+                rotationZ = motion.rotationZ
+                transformOrigin = TransformOrigin(motion.pivotX, motion.pivotY)
+                cameraDistance = maxOf(viewport.width * 3f, viewport.height * 2f)
+            }
         }
     }.drawWithContent {
         if (ownsSource()) {
@@ -230,6 +256,12 @@ internal fun Modifier.storyLaunchActor(
                 scene.capturedSourceBounds = bounds
                 scene.sourceMeasured = true
             }
+        } else if (photoTransforms != null) {
+            val canvas = drawContext.canvas.nativeCanvas
+            val save = canvas.save()
+            canvas.concat(photoStoryMatrix(size.width, size.height))
+            drawContent()
+            canvas.restoreToCount(save)
         } else drawContent()
     }
 }
@@ -268,8 +300,10 @@ internal fun StoryLaunchOverlay(
             withFrameNanos { }
             scene.sourcePrepared = true
             progress.animateTo(1f, tween(duration, easing = LinearEasing))
-            snapshotFlow { finalFrameDrawn }.first { it }
-            withFrameNanos { }
+            withTimeoutOrNull(300L) {
+                snapshotFlow { finalFrameDrawn }.first { it }
+                withFrameNanos { }
+            }
             android.util.Log.i("MosaicStory", "${state.masterLaunchAnimation.name} forward complete")
             finishForward()
         } else {
@@ -286,8 +320,10 @@ internal fun StoryLaunchOverlay(
                 tween(remaining, easing = if (state.timing.curve == TimeCurve.REFERENCE)
                     StoryLaunchMotion.returnEasing(start) else LinearEasing))
             else progress.snapTo(0f)
-            snapshotFlow { firstFrameDrawn }.first { it }
-            withFrameNanos { }
+            withTimeoutOrNull(300L) {
+                snapshotFlow { firstFrameDrawn }.first { it }
+                withFrameNanos { }
+            }
             android.util.Log.i("MosaicStory", "${state.masterLaunchAnimation.name} reverse complete")
             finishReverse(reverseReason ?: FlipReverseReason.BACK)
         }
@@ -329,7 +365,7 @@ internal fun StoryLaunchOverlay(
             }
         }
         fun frame() = currentFrame
-        fun reconstructedFaceAlpha(): Float = if (scene.sourceLayer == null) 1f
+        fun reconstructedFaceAlpha(): Float = if (state.sourcePictureMode || scene.sourceLayer == null) 1f
             else StoryLaunchMotion.ease(0f, .16f, scene.traveledPhase)
 
         Box(Modifier.fillMaxSize().graphicsLayer {
@@ -387,17 +423,18 @@ internal fun StoryLaunchOverlay(
                 alpha = frame().sourceAlpha *
                     (1f - sourceColorArrival(scene.progress()))
             }) {
-                if (sourceBackground != null) {
-                    sourceBackground(Modifier.fillMaxSize())
-                } else if (state.sourcePictureMode) {
+                if (state.sourcePictureMode) {
+                    // Re-sample the stationary plane at every moving panel pixel.
+                    // Never scale the captured tile image in a Story animation.
                     PhoneTilePicture(
                         modifier = Modifier.fillMaxSize(),
                         wallpaperStyle = state.sourceWallpaperStyle,
-                        tileLeftPx = state.sourceBounds.left - origin.x,
-                        tileTopPx = state.sourceBounds.top - origin.y,
-                        gridWidthPx = w,
-                        gridHeightPx = h,
+                        tileLeftPx = 0f, tileTopPx = 0f,
+                        gridWidthPx = w, gridHeightPx = h,
+                        redrawSignal = { scene.traveledPhase; scene.progress(); Unit },
                     )
+                } else if (sourceBackground != null) {
+                    sourceBackground(Modifier.fillMaxSize())
                 }
             }
         }
@@ -500,7 +537,7 @@ internal fun StoryLaunchOverlay(
         Box(Modifier.fillMaxSize().graphicsLayer {
             alpha = 1f - reconstructedFaceAlpha()
         }.drawWithContent {
-            scene.sourceLayer?.let { layer ->
+            if (!state.sourcePictureMode) scene.sourceLayer?.let { layer ->
                 if (layer.size.width > 0 && layer.size.height > 0) {
                     scale(size.width / layer.size.width, size.height / layer.size.height, Offset.Zero) {
                         drawLayer(layer)

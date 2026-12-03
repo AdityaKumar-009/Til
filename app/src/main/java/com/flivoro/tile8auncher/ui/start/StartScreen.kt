@@ -13,6 +13,8 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.runtime.withFrameNanos
+import com.flivoro.tile8auncher.ui.phone.ClassicPhoneEditMotion
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -84,6 +86,9 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import android.os.SystemClock
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -106,6 +111,8 @@ import com.flivoro.tile8auncher.ui.animation.StartEntranceMotion
 import com.flivoro.tile8auncher.ui.components.MetroIcon
 import com.flivoro.tile8auncher.ui.components.StartPersonalization
 import com.flivoro.tile8auncher.ui.components.WindowsTileFace
+import com.flivoro.tile8auncher.ui.components.PhoneTilePicture
+import com.flivoro.tile8auncher.ui.components.TileWallpaperCanvasTransform
 import com.flivoro.tile8auncher.ui.components.WindowsTileView
 import com.flivoro.tile8auncher.ui.components.borrowedPhoneScene
 import com.flivoro.tile8auncher.ui.components.storyLaunchActor
@@ -273,6 +280,19 @@ fun StartScreen(
     // Start customization state. packStartTiles remains the single geometry source; drag can now
     // persist a snapped band/column/row so intentional Windows-style gaps survive recomposition.
     var selectedTileIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val desktopEditActive = selectedTileIds.isNotEmpty()
+    val editWobbleMillis = remember { mutableFloatStateOf(0f) }
+    val editWobbleProgress = animateFloatAsState(
+        if (desktopEditActive) 1f else 0f, tween(200), label = "desktop-edit-wobble",
+    )
+    LaunchedEffect(desktopEditActive) {
+        if (desktopEditActive) {
+            val start = withFrameNanos { it }
+            while (true) withFrameNanos { now ->
+                editWobbleMillis.floatValue = (now - start) / 1_000_000f
+            }
+        } else editWobbleMillis.floatValue = 0f
+    }
     var dragTiles by remember { mutableStateOf<List<TileModel>?>(null) }
     var draggingTileId by remember { mutableStateOf<String?>(null) }
     // The held tile is driven from the absolute pointer position in window coordinates.
@@ -286,6 +306,10 @@ fun StartScreen(
     var previewJob by remember { mutableStateOf<Job?>(null) }
     var dragPreviewRevision by remember { mutableIntStateOf(0) }
     var dragAutoScrollActive by remember { mutableStateOf(false) }
+    var dragFolderTarget by remember { mutableStateOf<String?>(null) }
+    var dragFolderSince by remember { mutableStateOf(0L) }
+    var dragFolderProgress by remember { mutableFloatStateOf(0f) }
+    val folderHaptics = LocalHapticFeedback.current
     var dragStartGridPositions by remember {
         mutableStateOf<Map<String, StartTileGridPosition>>(emptyMap())
     }
@@ -543,6 +567,8 @@ fun StartScreen(
             selectedTileIds = setOf(tile.id)
             showResizeChoices = false
             dragTiles = tiles.toList()
+            dragFolderTarget = null
+            dragFolderProgress = 0f
             draggingTileId = tile.id
             dragOriginBounds = bounds
             dragPointerWindow = pointerWindow
@@ -825,10 +851,70 @@ fun StartScreen(
         )
     }
 
+    fun folderCandidateAt(pointer: Offset): String? {
+        val source = tiles.firstOrNull { it.id == draggingTileId } ?: return null
+        val pkg = source.packageName ?: return null
+        if (LauncherFeatureStore.widgetStackIds(context, source.id).isNotEmpty()) return null
+        return tiles.firstOrNull { target ->
+            target.id != source.id &&
+                LauncherFeatureStore.widgetStackIds(context, target.id).isEmpty() &&
+                (target.packageName?.let { it != pkg } == true ||
+                    LauncherFeatureStore.folderPackages(context, target.id).let { it.isNotEmpty() && pkg !in it }) &&
+                visualTileBounds(target.id)?.let { bounds ->
+                    bounds.width > 0f && bounds.height > 0f &&
+                    kotlin.math.abs(pointer.x - bounds.center.x) <= bounds.width * .32f &&
+                    kotlin.math.abs(pointer.y - bounds.center.y) <= bounds.height * .32f &&
+                    tileViewportBounds.contains(pointer)
+                } == true
+        }?.id
+    }
+
+    fun updateDragFolderHover(now: Long, allow: Boolean) {
+        val candidate = if (allow) folderCandidateAt(dragPointerWindow) else null
+        if (candidate != dragFolderTarget) {
+            dragFolderTarget = candidate
+            dragFolderSince = now
+            dragFolderProgress = 0f
+            // A pending reorder must not move the intended folder target
+            // away during the hold. Keep the last applied preview intact.
+            if (candidate != null) {
+                previewJob?.cancel()
+                previewJob = null
+                pendingDropProposal = appliedDropProposal
+            }
+        }
+        if (candidate != null) {
+            val progress = ((now - dragFolderSince) / 500f).coerceIn(0f, 1f)
+            if (progress >= 1f && dragFolderProgress < 1f) {
+                folderHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            }
+            dragFolderProgress = progress
+        }
+    }
+
+    fun mergeDraggedDesktopTile(sourceId: String, targetId: String): List<TileModel>? {
+        val source = tiles.firstOrNull { it.id == sourceId } ?: return null
+        val target = tiles.firstOrNull { it.id == targetId } ?: return null
+        val sourcePackage = source.packageName ?: return null
+        val existing = LauncherFeatureStore.folderPackages(context, target.id)
+        val targetPackages = if (existing.isNotEmpty()) existing else listOfNotNull(target.packageName)
+        if (targetPackages.isEmpty() || sourcePackage in targetPackages) return null
+        val folder = if (existing.isNotEmpty()) target else target.copy(
+            id = "folder_${System.currentTimeMillis()}",
+            title = "Folder", packageName = null, activityName = null,
+            usesAppAccent = false, tileType = com.flivoro.tile8auncher.data.TileType.APP,
+            iconGlyph = "app",
+        )
+        LauncherFeatureStore.setFolderPackages(context, folder.id, (targetPackages + sourcePackage).distinct())
+        return normalizeStartTileOrder(tiles.filterNot { it.id == sourceId }
+            .map { if (it.id == targetId) folder else it })
+    }
+
     fun moveDraggedPointer(pointerWindow: Offset) {
         if (draggingTileId == null) return
         dragPointerWindow = pointerWindow
-        scheduleDropProposal(proposalAt(dragVisualCenter()))
+        updateDragFolderHover(SystemClock.uptimeMillis(), !dragAutoScrollActive)
+        if (dragFolderTarget == null) scheduleDropProposal(proposalAt(dragVisualCenter()))
     }
 
     fun finishTileDrag(commit: Boolean) {
@@ -839,7 +925,15 @@ fun StartScreen(
         previewJob = null
         dragAutoScrollActive = false
 
-        if (commit) {
+        val hoverWasPending = dragFolderTarget != null
+        val folderResult = if (commit && latestInteractionEnabled.value &&
+            draggedId in selectedTileIds && dragFolderProgress >= 1f &&
+            dragFolderTarget == folderCandidateAt(dragPointerWindow)) {
+            dragFolderTarget?.let { mergeDraggedDesktopTile(draggedId, it) }
+        } else null
+        dragFolderTarget = null
+        dragFolderProgress = 0f
+        if (commit && folderResult == null) {
             val pending = pendingDropProposal
             val visibleProposal = appliedDropProposal
 
@@ -849,6 +943,7 @@ fun StartScreen(
             // source of "ghost says here, tile lands there" drops. A visible new-group separator
             // is the one exception: it is immediate, so it owns release while active.
             val releaseProposal = when {
+                hoverWasPending -> proposalAt(dragVisualCenter()) ?: visibleProposal
                 pending is StartDropProposal.NewGroup &&
                     activeGutterKey == pending.gutterKey -> pending
                 visibleProposal != null -> visibleProposal
@@ -871,7 +966,7 @@ fun StartScreen(
             motion.lastPreviewRevision = dragPreviewRevision - 1
         }
 
-        val result = dragTiles
+        val result = folderResult ?: dragTiles
         draggingTileId = null
         dragPointerWindow = Offset.Zero
         dragContactOffset = Offset.Zero
@@ -883,7 +978,8 @@ fun StartScreen(
         dragNewGroupId = null
         dragTiles = null
 
-        if (commit && result != null && result != tiles) {
+        if (commit && latestInteractionEnabled.value && result != null && result != tiles) {
+            if (folderResult != null) selectedTileIds = emptySet()
             latestOnTilesChanged.value(result)
         }
     }
@@ -959,6 +1055,7 @@ fun StartScreen(
                     else -> 0f
                 }
 
+                updateDragFolderHover(SystemClock.uptimeMillis(), step == 0f)
                 if (step != 0f) {
                     dragAutoScrollActive = true
                     val consumed = listState.scrollBy(step)
@@ -1281,7 +1378,7 @@ fun StartScreen(
                     // Keep the detailed Start surface geometrically fixed while the semantic
                     // layer reuses its exact tile coordinates. This avoids a second independent
                     // scale/fade animation fighting the shared-position morph.
-                    .then(if (canScrollTiles) Modifier.elasticHorizontalScroll() else Modifier)
+                    .then(if (canScrollTiles) Modifier.elasticHorizontalScroll(listState) else Modifier)
                     .graphicsLayer {
                         alpha = if (semanticZoomActive) 0f else 1f
                     }
@@ -1336,10 +1433,14 @@ fun StartScreen(
                                 // deltas, so no child re-layout or consumed event can make the tile
                                 // lag behind or detach from the finger.
                                 var completed = false
+                                try {
                                 while (true) {
                                     val event = awaitPointerEvent(PointerEventPass.Initial)
                                     val change = event.changes.firstOrNull { it.id == down.id }
                                         ?: break
+                                    if (event.changes.count { it.pressed } > 1 ||
+                                        draggingTileId != hitId || hitId !in selectedTileIds ||
+                                        !latestInteractionEnabled.value) break
                                     val liveViewport = tileViewportBounds
                                     if (liveViewport != Rect.Zero) {
                                         moveDraggedPointer(
@@ -1357,7 +1458,10 @@ fun StartScreen(
                                     }
                                 }
 
-                                finishTileDrag(commit = completed)
+                                } finally {
+                                    finishTileDrag(commit = completed && draggingTileId == hitId &&
+                                        hitId in selectedTileIds && latestInteractionEnabled.value)
+                                }
                             }
                         },
                 ) {
@@ -1624,11 +1728,18 @@ fun StartScreen(
                                         val isDragging = tile.id == draggingTileId
                                         val isSelected = tile.id in selectedTileIds
                                         val selectionScale by animateFloatAsState(
-                                            targetValue = if (isSelected && !isDragging) 1.025f else 1f,
-                                            animationSpec = tween(110, easing = FastOutSlowInEasing),
+                                            targetValue = when {
+                                                isSelected && !isDragging -> 1.05f
+                                                desktopEditActive && !isDragging -> .925f
+                                                else -> 1f
+                                            },
+                                            animationSpec = tween(250, easing = FastOutSlowInEasing),
                                             label = "Win81TileSelectionFloat",
                                         )
                                         val widgetIds = LauncherFeatureStore.widgetStackIds(context, tile.id)
+                                        val wallpaperTransform = remember(tile.id, borrowedLaunchStyle) {
+                                            TileWallpaperCanvasTransform()
+                                        }
 
                                         DisposableEffect(tile.id) {
                                             onDispose {
@@ -1724,8 +1835,15 @@ fun StartScreen(
                                                     }
                                                 }
                                                 .graphicsLayer {
-                                                    translationX = reorderTranslation.x
-                                                    translationY = reorderTranslation.y
+                                                    // Motion is visual only: packing, hit targets
+                                                    // and FLIP drop anchors remain unchanged.
+                                                    val sway = if (!isSelected && !isDragging &&
+                                                        dragFolderTarget != tile.id)
+                                                        editWobbleProgress.value * dragDensity.density * .35f else 0f
+                                                    translationX = reorderTranslation.x +
+                                                        ClassicPhoneEditMotion.wobble(tile.id, editWobbleMillis.floatValue, false) * sway
+                                                    translationY = reorderTranslation.y +
+                                                        ClassicPhoneEditMotion.wobble(tile.id, editWobbleMillis.floatValue, true) * sway
                                                     scaleX = selectionScale
                                                     scaleY = selectionScale
                                                     shadowElevation = if (isSelected && !isDragging) {
@@ -1749,6 +1867,7 @@ fun StartScreen(
                                                         .coerceIn(0f, 1f),
                                                     allApps = false,
                                                     density = dragDensity.density,
+                                                    wallpaperTransform = wallpaperTransform.takeIf { tilePictureMode },
                                                 )
                                                 // During a drag the grid copy is only the live
                                                 // placeholder. A separate absolute proxy follows
@@ -1796,24 +1915,21 @@ fun StartScreen(
                                                     appIcon = appIcon,
                                                     backgroundContent = if (tilePictureMode) {
                                                         {
-                                                            com.flivoro.tile8auncher.ui.components.PhoneTilePicture(
+                                                            PhoneTilePicture(
                                                                 modifier = Modifier.fillMaxSize(),
                                                                 wallpaperStyle = tileWallpaperStyle,
-                                                                // Window-fixed wallpaper fragments across the
-                                                                // complete horizontally scrolling Start grid.
-                                                                // Unscrolling the absolute band coordinate
-                                                                // makes neighboring tiles reveal one canvas.
-                                                                tileLeftPx = bandItemWidthsPx.take(bandIndex).sum() +
-                                                                    with(dragDensity) { targetX.toPx() } -
-                                                                    absoluteStartScrollPx(
-                                                                        bandItemWidthsPx,
-                                                                        listState.firstVisibleItemIndex,
-                                                                        listState.firstVisibleItemScrollOffset,
-                                                                    ),
-                                                                tileTopPx = with(dragDensity) { targetY.toPx() },
-                                                                gridWidthPx = with(dragDensity) { layoutWidth.toPx() },
-                                                                gridHeightPx = with(dragDensity) {
-                                                                    (metrics.bandHeightDp + groupLabelHeightDp).dp.toPx()
+                                                                tileLeftPx = 0f, tileTopPx = 0f,
+                                                                gridWidthPx = 1f, gridHeightPx = 1f,
+                                                                outerWindowTransform = wallpaperTransform::applyTo,
+                                                                redrawSignal = {
+                                                                    entrance.value
+                                                                    listState.firstVisibleItemIndex
+                                                                    listState.firstVisibleItemScrollOffset
+                                                                    selectionScale
+                                                                    reorderTranslation
+                                                                    editWobbleProgress.value
+                                                                    editWobbleMillis.floatValue
+                                                                    Unit
                                                                 },
                                                             )
                                                         }
@@ -1915,6 +2031,10 @@ fun StartScreen(
                                     tile = draggedTile,
                                     appIcon = ghostIcon,
                                     modifier = Modifier.fillMaxSize(),
+                                    backgroundContent = if (tilePictureMode) {
+                                        { PhoneTilePicture(Modifier.fillMaxSize(), tileWallpaperStyle,
+                                            0f, 0f, 1f, 1f) }
+                                    } else null,
                                 )
                             }
                         }
@@ -1959,12 +2079,40 @@ fun StartScreen(
                                     tile = draggedTile,
                                     appIcon = dragIcon,
                                     modifier = Modifier.fillMaxSize(),
+                                    backgroundContent = if (tilePictureMode) {
+                                        { PhoneTilePicture(Modifier.fillMaxSize(), tileWallpaperStyle,
+                                            0f, 0f, 1f, 1f) }
+                                    } else null,
                                 )
                                 Windows81SelectionCheck(
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
                                         .padding(top = 4.dp, end = 4.dp),
                                 )
+                            }
+                        }
+                    }
+
+                    if (draggingTileId != null && dragFolderTarget != null) {
+                        val targetBounds = dragFolderTarget?.let(::visualTileBounds)
+                        if (targetBounds != null && tileViewportBounds != Rect.Zero) {
+                            val armed = dragFolderProgress >= 1f
+                            Box(Modifier.offset {
+                                androidx.compose.ui.unit.IntOffset(
+                                    (targetBounds.left - tileViewportBounds.left).roundToInt(),
+                                    (targetBounds.top - tileViewportBounds.top).roundToInt())
+                            }.size(with(density) { targetBounds.width.toDp() },
+                                with(density) { targetBounds.height.toDp() })
+                                .zIndex(101f).border(if (armed) 3.dp else 1.dp, Color.White)
+                                .testTag(if (armed) "desktop-folder-drop-ready" else "desktop-folder-drop-hover")) {
+                                Box(Modifier.align(Alignment.BottomStart)
+                                    .fillMaxWidth(dragFolderProgress.coerceIn(0f, 1f))
+                                    .height(4.dp).background(Color.White))
+                                Text(if (armed) "Release to group" else "Hold to group",
+                                    modifier = Modifier.align(Alignment.TopCenter)
+                                        .background(Color.Black.copy(alpha = .88f))
+                                        .padding(3.dp),
+                                    color = Color.White, fontSize = 11.sp, maxLines = 2)
                             }
                         }
                     }
@@ -1986,6 +2134,8 @@ fun StartScreen(
                             bandItemWidthsPx = bandItemWidthsPx,
                             listState = listState,
                             progress = overviewProgress,
+                            tilePictureMode = tilePictureMode,
+                            tileWallpaperStyle = tileWallpaperStyle,
                             onBandClick = ::zoomToBand,
                             onOutsideClick = ::zoomBackToSemanticOrigin,
                             modifier = Modifier
@@ -2622,6 +2772,8 @@ private fun StartSpatialSemanticZoom(
     bandItemWidthsPx: List<Float>,
     listState: LazyListState,
     progress: Float,
+    tilePictureMode: Boolean,
+    tileWallpaperStyle: Int,
     onBandClick: (Int) -> Unit,
     onOutsideClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -2814,6 +2966,10 @@ private fun StartSpatialSemanticZoom(
                                 tile = tile,
                                 appIcon = appIcon,
                                 modifier = Modifier.fillMaxSize(),
+                                backgroundContent = if (tilePictureMode) {
+                                    { PhoneTilePicture(Modifier.fillMaxSize(), tileWallpaperStyle,
+                                        0f, 0f, 1f, 1f, redrawSignal = { progress; Unit }) }
+                                } else null,
                             )
                         }
                     }

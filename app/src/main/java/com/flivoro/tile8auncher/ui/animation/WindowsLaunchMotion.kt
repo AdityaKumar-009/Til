@@ -63,6 +63,38 @@ internal object WindowsLaunchMotion {
             centerX + halfWidth, centerY + halfHeight))
     }
 
+    /**
+     * The tile follows the original measured Windows motion. Its artwork has
+     * one projective center and one size track on both faces. A source label
+     * offset is carried in screen pixels rather than being stretched by the
+     * rapidly growing card. No second screen-space journey or face-switch key.
+     */
+    fun continuousLogoQuad(frame: LaunchFrame, source: Rect, width: Float, height: Float,
+                           artwork: Rect): Quad {
+        val scale = 1f + .18f * frame.expansion
+        val cardWidth = mix(source.width, width, frame.expansion)
+        val cardHeight = mix(source.height, height, frame.expansion)
+        val offsetX = (artwork.center.x - source.width * .5f) * (1f - frame.expansion)
+        val cx = .5f + offsetX / cardWidth * if (frame.isFrontFace) 1f else -1f
+        val midline = frame.quad.subQuad(Rect(cx, .5f, cx, .5f)).topLeft
+        val hw = artwork.width * scale / cardWidth * .5f
+        val hh = artwork.height * scale / cardHeight * .5f
+        val projected = frame.quad.subQuad(Rect(cx - hw, .5f - hh, cx + hw, .5f + hh))
+        val projectedHeight = ((projected.bottomLeft.y - projected.topLeft.y) +
+            (projected.bottomRight.y - projected.topRight.y)) * .5f
+        val correction = artwork.height * scale / projectedHeight.coerceAtLeast(.0001f)
+        // The icon stays attached to the tile's projected vertical midline.
+        // The only relative motion is the original, usually tiny source
+        // label offset fading smoothly to zero. It never grows with the card.
+        val phase = (frame.expansion / .5f).coerceIn(0f, 1f)
+        val remaining = 1f - phase * phase * (3f - 2f * phase)
+        val center = Offset(midline.x,
+            midline.y + (artwork.center.y - source.height * .5f) * remaining)
+        fun corrected(point: Offset) = center + (point - midline) * correction
+        return Quad(corrected(projected.topLeft), corrected(projected.topRight),
+            corrected(projected.bottomRight), corrected(projected.bottomLeft))
+    }
+
     fun sourceBounds(source: Rect, width: Float, height: Float): Rect {
         val valid = source.left.isFinite() && source.top.isFinite() &&
             source.right.isFinite() && source.bottom.isFinite() &&

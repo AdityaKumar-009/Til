@@ -3,6 +3,7 @@ package com.flivoro.tile8auncher
 import android.content.BroadcastReceiver
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.drawable.ColorDrawable
 import android.os.PowerManager
 import android.os.SystemClock
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -156,12 +157,91 @@ class LauncherUnlockRecoveryTest {
                     MainActivity::class.java.getDeclaredMethod("scheduleClassicPhoneResume")
                         .apply { isAccessible = true }.invoke(compose.activity)
                 }
-                assertFalse(ready())
+                // Classic resume no longer hides the window for a 200ms delay.
+                assertTrue("Classic return must be ready immediately", ready())
                 signal(Intent.ACTION_SCREEN_OFF)
-                SystemClock.sleep(300) // Let the obsolete 200ms return callback run.
+                SystemClock.sleep(300)
                 assertVisible(mode, "interrupted-return")
             }
         }
+    }
+
+    @Test fun abandonedExternalHandoffRecoversAllThreeModes() = allModes { mode ->
+        fun handoffPending(): Boolean {
+            var pending = false
+            instrumentation.runOnMainSync {
+                pending = MainActivity::class.java.getDeclaredMethod("getLaunchHandoffPending")
+                    .apply { isAccessible = true }.invoke(compose.activity) as Boolean
+            }
+            return pending
+        }
+        compose.runOnUiThread {
+            // Model Android accepting the request but never delivering the
+            // expected window transition. No Compose frame acknowledgement
+            // is required by the independent recovery timer.
+            MainActivity::class.java.getDeclaredMethod("setLaunchHandoffPending", Boolean::class.javaPrimitiveType)
+                .apply { isAccessible = true }.invoke(compose.activity, true)
+            MainActivity::class.java.getDeclaredMethod("armMotionRecovery")
+                .apply { isAccessible = true }.invoke(compose.activity)
+        }
+        assertTrue(handoffPending())
+        compose.waitUntil(8_000) { !handoffPending() }
+        assertVisible(mode, "abandoned-handoff")
+    }
+
+    @Test fun hiddenWindowWithCompletedLaunchFlagsRecoversOnHome() = allModes { mode ->
+        compose.runOnUiThread {
+            // The previous watchdog only checked active launches or the
+            // startupPending flag. Model a logically settled but invisible
+            // workspace with both of those flags already clear.
+            MainActivity::class.java.getDeclaredField("startupEntrancePending")
+                .apply { isAccessible = true }.setBoolean(compose.activity, false)
+            MainActivity::class.java.getDeclaredMethod("setEntranceReady", Boolean::class.javaPrimitiveType)
+                .apply { isAccessible = true }.invoke(compose.activity, false)
+            deliverHome(compose.activity)
+        }
+        assertVisible(mode, "home-hidden-gate")
+    }
+
+    @Test fun actualBlankWindowWithSettledFlagsTriggersWorkspaceRebuild() = allModes { mode ->
+        val activity = compose.activity
+        fun recoveryEpoch(): Int {
+            var epoch = -1
+            instrumentation.runOnMainSync {
+                epoch = MainActivity::class.java.getDeclaredMethod("getSurfaceRecoveryEpoch")
+                    .apply { isAccessible = true }.invoke(activity) as Int
+            }
+            return epoch
+        }
+        val before = recoveryEpoch()
+        val repository = (activity.application as Tile8Application).appsRepository
+        val pins = repository.cachedPinnedTiles
+        assertTrue("Render fixture needs an expected workspace", pins.orEmpty().size >= 2)
+        compose.mainClock.autoAdvance = true
+        val mask = ColorDrawable(android.graphics.Color.BLACK)
+        try {
+            // Black out the *real window buffer*, not its state model.
+            // The existing animation/handoff state remains completely idle.
+            compose.runOnUiThread {
+                val decor = activity.window.decorView
+                mask.setBounds(0, 0, decor.width, decor.height)
+                decor.overlay.add(mask)
+                decor.invalidate()
+            }
+            compose.waitForIdle()
+            compose.runOnUiThread {
+                deliverHome(activity)
+            }
+            compose.waitUntil(10_000) { recoveryEpoch() > before }
+        } finally {
+            compose.runOnUiThread {
+                activity.window.decorView.overlay.remove(mask)
+                activity.window.decorView.invalidate()
+            }
+            compose.mainClock.autoAdvance = false
+        }
+        assertVisible(mode, "recovered-black-buffer")
+        assertEquals("Recovery must not alter pins", pins, repository.cachedPinnedTiles)
     }
 
     @Test fun actualDisplaySleepAndWakeRestoresAllThreeModesRepeatedly() = allModes { mode ->
@@ -176,6 +256,12 @@ class LauncherUnlockRecoveryTest {
             shell("wm dismiss-keyguard")
             assertVisible(mode, "wake-$cycle")
         }
+    }
+
+    private fun deliverHome(activity: MainActivity) {
+        MainActivity::class.java.getDeclaredMethod("onNewIntent", Intent::class.java)
+            .apply { isAccessible = true }
+            .invoke(activity, Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME))
     }
 
     private fun shell(command: String) {

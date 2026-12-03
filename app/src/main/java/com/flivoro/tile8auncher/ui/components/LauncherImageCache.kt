@@ -152,11 +152,45 @@ internal object LauncherImageCache {
                 "Selected file is not a readable image"
             }
             check(temp.renameTo(target)) { "Failed to store wallpaper" }
-            Uri.fromFile(target).toString()
+            val saved = Uri.fromFile(target).toString()
+            // Decode and cache the image before publishing the preference.
+            if (getOrDecode(app, saved, FULL_IMAGE_SIDE) == null) {
+                target.delete()
+                error("Selected image could not be decoded")
+            }
+            saved
         } finally {
             if (temp.exists()) temp.delete()
         }
     }.getOrNull()
+
+    /** Export exactly the editor's viewport framing, including optional fit bars.
+     * The resulting bitmap already has the launcher aspect ratio. Both existing
+     * wallpaper compositors can display it without another center-crop. */
+    fun saveWallpaperCrop(context: Context, source: Bitmap, spec: WallpaperCropSpec, aspect: Float): String? =
+        runCatching {
+            val app = context.applicationContext
+            val directory = File(app.filesDir, "start_wallpapers")
+            check(directory.isDirectory || directory.mkdirs())
+            val target = File(directory, "start-${UUID.randomUUID()}.img")
+            val dimensions = wallpaperCropOutputSize(aspect, FULL_IMAGE_SIDE)
+            val output = Bitmap.createBitmap(dimensions.first, dimensions.second, Bitmap.Config.ARGB_8888)
+            try {
+                paintWallpaperCrop(android.graphics.Canvas(output), source, spec,
+                    output.width.toFloat(), output.height.toFloat())
+                FileOutputStream(target).use {
+                    check(output.compress(Bitmap.CompressFormat.PNG, 100, it))
+                }
+                val saved = Uri.fromFile(target).toString()
+                check(getOrDecode(app, saved, FULL_IMAGE_SIDE) != null)
+                saved
+            } catch (e: Exception) {
+                target.delete()
+                throw e
+            } finally {
+                output.recycle()
+            }
+        }.getOrNull()
 
     private fun decodeContentUri(
         context: Context,
@@ -164,8 +198,11 @@ internal object LauncherImageCache {
         maxSide: Int,
     ): Bitmap? = runCatching {
         val uri = Uri.parse(uriString)
+        fun openStream(): java.io.InputStream? =
+            if (uri.scheme == "file") uri.path?.let { File(it).inputStream() }
+            else context.contentResolver.openInputStream(uri)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { stream ->
+        openStream()?.use { stream ->
             BitmapFactory.decodeStream(stream, null, bounds)
         }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
@@ -178,7 +215,7 @@ internal object LauncherImageCache {
             inSampleSize = sample.coerceAtLeast(1)
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        context.contentResolver.openInputStream(uri)?.use { stream ->
+        openStream()?.use { stream ->
             BitmapFactory.decodeStream(stream, null, options)
         }
     }.getOrNull()

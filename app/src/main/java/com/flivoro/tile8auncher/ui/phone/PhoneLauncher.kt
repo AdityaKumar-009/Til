@@ -13,6 +13,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -23,7 +24,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -51,12 +53,21 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ScrollState
+import android.os.SystemClock
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import com.flivoro.tile8auncher.ui.components.LocalTileWallpaperMaskProjection
+import com.flivoro.tile8auncher.ui.components.LocalTileWallpaperRedraw
+import com.flivoro.tile8auncher.ui.components.LocalTileWallpaperOffset
+import com.flivoro.tile8auncher.ui.components.WallpaperParallax
+import com.flivoro.tile8auncher.ui.components.LocalTileWallpaperPageSpace
+import com.flivoro.tile8auncher.ui.components.TileWallpaperPageSpace
 import com.flivoro.tile8auncher.ui.components.LocalStoryLaunchScene
 import com.flivoro.tile8auncher.ui.components.storyLaunchActor
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -86,14 +97,18 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick as semanticsOnClick
@@ -115,6 +130,7 @@ import com.flivoro.tile8auncher.data.AppSection
 import com.flivoro.tile8auncher.data.AppsRepository
 import com.flivoro.tile8auncher.data.SharedStartWorkspace
 import com.flivoro.tile8auncher.data.TileModel
+import com.flivoro.tile8auncher.data.PhoneTilePictureCrop
 import com.flivoro.tile8auncher.data.TileType
 import com.flivoro.tile8auncher.data.TileSize
 import com.flivoro.tile8auncher.features.AppIconStyle
@@ -122,6 +138,8 @@ import com.flivoro.tile8auncher.features.LiveTileNotificationStore
 import com.flivoro.tile8auncher.features.LiveTileRuntime
 import com.flivoro.tile8auncher.features.LauncherFeatureRuntime
 import com.flivoro.tile8auncher.features.LauncherFeatureStore
+import com.flivoro.tile8auncher.features.WidgetPickerActivity
+import com.flivoro.tile8auncher.features.HostedWidgetTile
 import com.flivoro.tile8auncher.features.PhoneBackgroundStyle
 import com.flivoro.tile8auncher.features.LauncherUiMode
 import com.flivoro.tile8auncher.features.canRequestAppUninstall
@@ -136,10 +154,13 @@ import com.flivoro.tile8auncher.ui.components.elasticVerticalScroll
 import com.flivoro.tile8auncher.ui.components.rememberAppIcon
 import com.flivoro.tile8auncher.ui.theme.WindowsColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -149,6 +170,14 @@ import kotlin.math.sin
 internal data class PhoneTileSlot(val column: Int, val row: Int, val columns: Int, val rows: Int)
 
 private const val MOSAIC_SETTINGS_ID = "mosaic.launcher.settings"
+
+/** Normal layout placement, rather than offset { }'s implicit graphics layer.
+ * The same integer placement drives the page-space photo projection. */
+internal fun Modifier.panoramaPagePlacement(x: () -> Int): Modifier =
+    layout { measurable, constraints ->
+        val placeable = measurable.measure(constraints)
+        layout(placeable.width, placeable.height) { placeable.place(x(), 0) }
+    }
 
 // Preview/instrumentation can inspect an exact motion timestamp independently
 // of a device's vsync interval. Production always uses the display clock.
@@ -348,7 +377,8 @@ internal object PhoneLayoutStore {
         migrateIfNeeded(context, mode, "size_${tile.id}")
         val name = prefs(context).getString(key(mode, "size_${tile.id}"), tile.size.name)
         val chosen = TileSize.entries.firstOrNull { it.name == name } ?: tile.size
-        return if (chosen == TileSize.LARGE) TileSize.WIDE else chosen
+        return if (chosen == TileSize.LARGE &&
+            LauncherFeatureStore.widgetStackIds(context, tile.id).isEmpty()) TileSize.WIDE else chosen
     }
 
     fun saveSize(context: Context, mode: LauncherUiMode, tileId: String, size: TileSize) {
@@ -399,6 +429,10 @@ fun PhoneLauncherSurface(
     returningTileId: String? = null,
     preparedRecentApps: List<AppInfo>? = null,
     onSharedPinsChanged: ((List<String>) -> Unit)? = null,
+    onWallpaperScrollOffsetChanged: (Float) -> Unit = {},
+    wallpaperParallaxEnabled: Boolean = appsRepository.getWallpaperParallaxEnabled(),
+    skipEntranceForRecovery: Boolean = false,
+    homeScrollRequest: Int = 0,
 ) {
     var classicHomeTap by remember(mode) { mutableStateOf(0) }
     var classicHomeEntrance by remember(mode) { mutableStateOf(-1) }
@@ -415,7 +449,15 @@ fun PhoneLauncherSurface(
     val exitUsesClassic = if (isLaunching) exitMotionMode == LauncherUiMode.PHONE_8
         else mode == LauncherUiMode.PHONE_8
     val densityScale = LocalDensity.current.density
-    val accent = StartPersonalization.wallpaperAccentColor
+    val densityRevision = LauncherFeatureRuntime.launcherModeRevision
+    val backgroundStyle = remember(mode, densityRevision) {
+        LauncherFeatureStore.backgroundStyle(context, mode)
+    }
+    val noWallpaper = backgroundStyle == PhoneBackgroundStyle.NO_WALLPAPER
+    val themeAccentArgb = if (noWallpaper) StartPersonalization.accentArgb
+        else StartPersonalization.wallpaperAccentArgb
+    val accent = if (noWallpaper) StartPersonalization.accentColor
+        else StartPersonalization.wallpaperAccentColor
     val catalog = remember(sections, tiles) {
         val originals = sections.flatMap(AppSection::apps)
         // Do not inject a synthetic app into the isolated Compose motion fixtures.
@@ -463,6 +505,9 @@ fun PhoneLauncherSurface(
         }
     }
     var editing by remember(mode) { mutableStateOf<String?>(null) }
+    // Local to this phone surface. A held finger is not an idle editor.
+    var classicEditPointerHeld by remember(mode) { mutableStateOf(false) }
+    var classicEditActivity by remember(mode) { mutableIntStateOf(0) }
     var deletingTileId by remember(mode) { mutableStateOf<String?>(null) }
     var appContextBounds by remember(mode) { mutableStateOf(Rect.Zero) }
     // Back returns to the previously visible page. Only Home and screen-off reset to Start;
@@ -485,7 +530,7 @@ fun PhoneLauncherSurface(
     var suppressReturnPaneTransition by remember(mode, entranceRequest, motionHomeRequest, screenOffRequest) {
         // A request counter > 0 means an event occurred in the past, NOT that Home is
         // currently returning. When the saved page is All Apps, never park the pane at Start.
-        mutableStateOf(mode == LauncherUiMode.PHONE_8 && !showApps && !motionUsesBack &&
+        mutableStateOf(!skipEntranceForRecovery && mode == LauncherUiMode.PHONE_8 && !showApps && !motionUsesBack &&
             (entranceRequest > 0 || motionHomeRequest > 0 || screenOffRequest > 0))
     }
     var alphabetOpen by remember(mode) { mutableStateOf(false) }
@@ -506,17 +551,14 @@ fun PhoneLauncherSurface(
     }
     val foldersById = remember(phoneFolders) { phoneFolders.associateBy(PhoneFolder::id) }
     var openFolderId by rememberSaveable(mode) { mutableStateOf<String?>(null) }
-    val densityRevision = LauncherFeatureRuntime.launcherModeRevision
-    val phoneTilePictureMode = remember(mode, densityRevision) {
-        LauncherFeatureStore.backgroundStyle(context, mode) ==
-            PhoneBackgroundStyle.TILE_PICTURE
-    }
+    val phoneTilePictureMode = backgroundStyle == PhoneBackgroundStyle.TILE_PICTURE
     // Every wallpaper style, including procedural purple (0), supports tile pictures.
     // The cached procedural raster is supplied by PhoneTilePicture for style 0.
     val effectiveTilePictureMode = phoneTilePictureMode
     val columns = remember(mode, densityRevision) { LauncherFeatureStore.phoneSmallColumns(context, mode) }
     val tileOpacity = remember(mode, densityRevision) {
-        if (isTen) LauncherFeatureStore.phoneTileOpacity(context) else 1f
+        if (noWallpaper) 1f
+        else if (isTen) LauncherFeatureStore.phoneTileOpacity(context) else 1f
     }
     val appsState = rememberLazyListState()
     // The sticky overlay is a sibling of the scroll pane. The latest
@@ -525,6 +567,37 @@ fun PhoneLauncherSurface(
         mutableStateOf<Map<String, Int>>(emptyMap())
     }
     val startScroll = rememberScrollState()
+    // Sequential collection, NOT collectLatest or a generation-keyed effect.
+    // While scrolling, all additional Home presses share the first animation.
+    val homeScrollGeneration = homeRequest + homeScrollRequest
+    val latestHomeScrollGeneration by rememberUpdatedState(homeScrollGeneration)
+    var handledHomeScroll by remember(mode) { mutableIntStateOf(homeScrollGeneration) }
+    LaunchedEffect(mode, showApps, interactionEnabled, isLaunching) {
+        if (showApps || !interactionEnabled || isLaunching) return@LaunchedEffect
+        snapshotFlow { latestHomeScrollGeneration }.collect { request ->
+            if (request == handledHomeScroll) return@collect
+            if (startScroll.value != 0 || startScroll.isScrollInProgress) {
+                // Preserve the initial duration/easing, even if Home is spammed.
+                val durationMs = (300 + startScroll.value / densityScale / 8f)
+                    .roundToInt().coerceIn(300, 650)
+                coroutineScope {
+                    launch {
+                        startScroll.animateScrollTo(0, tween(durationMs,
+                            easing = androidx.compose.animation.core.FastOutSlowInEasing))
+                    }.join()
+                }
+            }
+            // A gesture may cancel the child animation; the collector survives
+            // and can retry on another press. Mode/gate cancellation still ends it.
+            if (startScroll.value == 0 && !startScroll.isScrollInProgress) {
+                handledHomeScroll = latestHomeScrollGeneration
+            }
+        }
+    }
+    val latestWallpaperScrollCallback by rememberUpdatedState(onWallpaperScrollOffsetChanged)
+    LaunchedEffect(startScroll) {
+        snapshotFlow { startScroll.value.toFloat() }.collect { latestWallpaperScrollCallback(it) }
+    }
     var surfaceBounds by remember(mode) { mutableStateOf(Rect.Zero) }
     var paneBounds by remember(mode) { mutableStateOf(Rect.Zero) }
     var appsListBounds by remember(mode) { mutableStateOf(Rect.Zero) }
@@ -534,12 +607,13 @@ fun PhoneLauncherSurface(
     val viewportHeightCssPx = (surfaceBounds.height / densityScale)
         .takeIf { it > 0f } ?: 850f
     val isClassicPhone = mode == LauncherUiMode.PHONE_8
-    // Disco automatically leaves Start edit mode after 30 seconds without
-    // selecting another tile. Reselecting restarts this idle timeout.
-    LaunchedEffect(editing, showApps, mode) {
-        if (isClassicPhone && !showApps && editing != null) {
+    // Count inactivity, not the age of the selected tile. Keep the editor
+    // alive throughout a continuous hold/drag (including stationary folder
+    // hover and edge auto-scroll), then start a fresh 30-second idle window.
+    LaunchedEffect(editing, showApps, mode, classicEditPointerHeld, classicEditActivity) {
+        if (isClassicPhone && !showApps && editing != null && !classicEditPointerHeld) {
             delay(30_000L)
-            editing = null
+            if (!classicEditPointerHeld) editing = null
         }
     }
     val classicAppMenuOpen = isClassicPhone && showApps &&
@@ -620,7 +694,10 @@ fun PhoneLauncherSurface(
         viewportHeightCssPx = viewportHeightCssPx,
     )
     val motionClock = remember(mode, entranceRequest, motionHomeRequest, isLaunching, motionUsesBack) {
-        Animatable(0f)
+        Animatable(if (skipEntranceForRecovery && !isLaunching) duration.toFloat() else 0f)
+    }
+    var entranceSettled by remember(mode, entranceRequest, motionHomeRequest, isLaunching, motionUsesBack) {
+        mutableStateOf(skipEntranceForRecovery && !isLaunching)
     }
     // This is a lifecycle phase, not a condition tied to the currently
     // selected panorama page. A completed Home return must NOT replay its
@@ -628,12 +705,13 @@ fun PhoneLauncherSurface(
     var classicForwardEntranceActive by remember(
         mode, entranceRequest, motionHomeRequest, isLaunching, motionUsesBack,
     ) {
-        mutableStateOf(isClassicPhone && !isLaunching && !motionUsesBack)
+        mutableStateOf(isClassicPhone && !isLaunching && !motionUsesBack && !skipEntranceForRecovery)
     }
     // Every layer shares one display-synchronized timeline. Relative tile
     // cascade delay is calibrated inside the classic choreography.
     fun sourceMotionMillis(): Int = if (storyScene != null) 2000
-        else sampledMotionMillis?.invoke() ?: motionClock.value.roundToInt()
+        else sampledMotionMillis?.invoke() ?: if (!isLaunching && entranceSettled)
+            maxOf(2000, duration) else motionClock.value.roundToInt()
     // Start is a stationary sibling during a return sourced from All Apps.
     // Keep its native entry/Back animation only when Start was the source.
     fun startMotionMillis(): Int = if (mobileBackFromApps && !isLaunching)
@@ -674,7 +752,21 @@ fun PhoneLauncherSurface(
     val latestExitFinished by rememberUpdatedState(onExitFinished)
     val latestDuration by rememberUpdatedState(duration)
     LaunchedEffect(mode, entranceRequest, motionHomeRequest, isLaunching, motionUsesBack) {
-        snapshotFlow { paneBounds.width > 0f && surfaceBounds.height > 0f }.first { it }
+        if (!isLaunching && skipEntranceForRecovery) {
+            entranceSettled = true
+            classicForwardEntranceActive = false
+            return@LaunchedEffect
+        }
+        val measured = withTimeoutOrNull(1200L) {
+            snapshotFlow { paneBounds.width > 0f && surfaceBounds.height > 0f }.first { it }
+        } != null
+        if (!measured && !isLaunching) {
+            // A detached or culled layout must never permanently hold the
+            // first (fully transparent) entrance pose.
+            entranceSettled = true
+            classicForwardEntranceActive = false
+            return@LaunchedEffect
+        }
         val nativeDuration = latestDuration
         // Preserve the authentic choreography's native millisecond samples.
         // User timing changes only how quickly the shared scene clock travels
@@ -688,10 +780,23 @@ fun PhoneLauncherSurface(
         motionClock.animateTo(nativeDuration.toFloat(),
             tween(requestedDuration, easing = selectedEasing))
         classicForwardEntranceActive = false
+        if (!isLaunching) entranceSettled = true
         if (isLaunching) {
             // Let the completed pose be submitted before the external Activity is requested.
-            withFrameNanos { }
+            withTimeoutOrNull(300L) { withFrameNanos { } }
             latestExitFinished()
+        }
+    }
+    // Independent wall-clock bound on the entrance pose, even when the
+    // Compose animation frame clock never advances or layout is interrupted.
+    LaunchedEffect(mode, entranceRequest, motionHomeRequest, isLaunching, motionUsesBack) {
+        if (!isLaunching && !entranceSettled) {
+            delay(maxOf(2200L, latestDuration.toLong() + 1200L))
+            if (!entranceSettled) {
+                android.util.Log.w("MosaicRecovery", "Phone entrance never settled; displaying final pose")
+                entranceSettled = true
+                classicForwardEntranceActive = false
+            }
         }
     }
     val hidden = LauncherFeatureStore.hiddenPackages(context) + LauncherFeatureStore.privatePackages(context)
@@ -739,10 +844,10 @@ fun PhoneLauncherSurface(
         // the package is user-installed or a system app. Only the default
         // Phone/Messages Metro launchers intentionally follow the theme accent.
         colorValue = when {
-            appRoles.glyph(app.packageName, app.label) != null ->
-                StartPersonalization.wallpaperAccentArgb
+            noWallpaper || appRoles.glyph(app.packageName, app.label) != null ->
+                themeAccentArgb
             else -> appsRepository.getDiscoTileAccentColor(app.packageName)
-                ?: StartPersonalization.wallpaperAccentArgb
+                ?: themeAccentArgb
         },
         tileType = if (app.packageName == MOSAIC_SETTINGS_ID)
             com.flivoro.tile8auncher.data.TileType.SETTINGS
@@ -758,7 +863,7 @@ fun PhoneLauncherSurface(
                     id = folder.id,
                     title = folder.name,
                     size = TileSize.MEDIUM,
-                    colorValue = StartPersonalization.wallpaperAccentArgb,
+                    colorValue = themeAccentArgb,
                     iconGlyph = "folder",
                 )
             }
@@ -769,23 +874,21 @@ fun PhoneLauncherSurface(
             // WP8.1 and W10M are skins of the same pinned workspace:
             // default Metro tiles follow the accent in both modes, while
             // app-brand colors and user-picked colors remain untouched.
-            colorValue = if (usesPhoneThemeAccent(
-                source.id, source.title,
-                PhoneLayoutStore.hasCustomColor(context, mode, source.id),
-            )) StartPersonalization.wallpaperAccentArgb
-            else PhoneLayoutStore.color(context, mode, source),
+            colorValue = if (!PhoneLayoutStore.hasCustomColor(context, mode, source.id) &&
+                (noWallpaper || usesPhoneThemeAccent(source.id, source.title, false))
+            ) themeAccentArgb else PhoneLayoutStore.color(context, mode, source),
         )
     }
 
     // Accent is snapshot-backed: include it in memoization so changing the
     // selected theme recolors the Start tiles immediately without relaunch.
-    val currentAccentArgb = StartPersonalization.wallpaperAccentArgb
+    val currentAccentArgb = themeAccentArgb
     val phoneTiles = remember(order, tiles, catalog, phoneRevision, folderRevision,
-        currentAccentArgb) {
+        currentAccentArgb, noWallpaper) {
         order.mapNotNull { id -> tileFor(id) }
     }
     val folderPreviews = remember(phoneFolders, catalog, tiles, phoneRevision,
-        currentAccentArgb) {
+        currentAccentArgb, noWallpaper) {
         phoneFolders.associate { folder ->
             folder.id to folder.children.mapNotNull { id -> tileFor(id) }
         }
@@ -942,18 +1045,32 @@ fun PhoneLauncherSurface(
     // The W10M tile/app launch effects remain on their independent motion clock.
     val classicPanorama = remember(mode) { Animatable(if (showApps) 1f else 0f) }
     val panoramaScope = rememberCoroutineScope()
-    var classicDragPosition by remember(mode) { mutableStateOf<Float?>(null) }
-    var classicReleasePosition by remember(mode) { mutableStateOf<Float?>(null) }
-    var classicReleaseRequest by remember(mode) { mutableStateOf(0) }
-    LaunchedEffect(mode, showApps, suppressReturnPaneTransition, classicReleaseRequest) {
+    // Only a genuine HOME/screen-off event replaces the gesture state.
+    // Recomposition, the current page, and entrance clocks do not.
+    var classicDragPosition by remember(mode, motionHomeRequest, screenOffRequest) {
+        mutableStateOf<Float?>(null)
+    }
+    var classicReleasePosition by remember(mode, motionHomeRequest, screenOffRequest) {
+        mutableStateOf<Float?>(null)
+    }
+    var classicReleaseRequest by remember(mode, motionHomeRequest, screenOffRequest) {
+        mutableIntStateOf(0)
+    }
+    val panoramaDragging = classicDragPosition != null
+    LaunchedEffect(mode, showApps, suppressReturnPaneTransition, classicReleaseRequest, panoramaDragging,
+        motionHomeRequest, screenOffRequest) {
+        // A new drag cancels the old settle through this effect's key. No
+        // competing animation is allowed to clear the finger's position.
+        if (panoramaDragging) return@LaunchedEffect
         if (suppressReturnPaneTransition && isClassicPhone) {
-            classicDragPosition = null
             classicReleasePosition = null
             classicPanorama.snapTo(0f)
         } else {
-            classicReleasePosition?.let { classicPanorama.snapTo(it) }
-            classicReleasePosition = null
-            classicDragPosition = null
+            val release = classicReleasePosition
+            if (release != null) {
+                classicPanorama.snapTo(release)
+                if (classicReleasePosition == release) classicReleasePosition = null
+            }
             classicPanorama.animateTo(if (showApps) 1f else 0f, tween(
                 durationMillis = if (isTen) 260
                     else if (isClassicPhone && classicPinReturn) 750 else 270,
@@ -963,64 +1080,135 @@ fun PhoneLauncherSurface(
             if (!showApps) classicPinReturn = false
         }
     }
-    val gestureModifier = Modifier.pointerInput(mode, showApps, interactionEnabled, isLaunching) {
-        if (!interactionEnabled || isLaunching) return@pointerInput
-        val velocity = VelocityTracker()
-        fun releasePanoramaDrag(cancelled: Boolean) {
-            val position = classicDragPosition ?: return
-            // Keep the exact finger position painted until the settling
-            // LaunchedEffect applies snapTo(position). This also guarantees a
-            // canceled/disposed pointer handler cannot leave drag override
-            // active forever, hiding all subsequent Animatable updates.
-            classicReleasePosition = position
-            classicDragPosition = null
-            if (!cancelled) {
-                val speed = velocity.calculateVelocity().x / densityScale
-                showApps = if (kotlin.math.abs(speed) > 600f) speed < 0f else position >= .5f
+    val latestPanoramaEnabled by rememberUpdatedState(interactionEnabled && !isLaunching &&
+        editing == null && !alphabetOpen && !actionCenterOpen && !phoneSettingsOpen)
+    val gestureModifier = Modifier.pointerInput(mode, motionHomeRequest, screenOffRequest) {
+        awaitEachGesture {
+            // Observe down even when a tile's tap handler has consumed it.
+            // Until a direction wins, do not consume anything: vertical
+            // scrolling, taps, long presses and inline widgets remain native.
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            if (!latestPanoramaEnabled) return@awaitEachGesture
+            val velocity = VelocityTracker()
+            velocity.addPosition(down.uptimeMillis, Offset.Zero)
+            var travel = Offset.Zero
+            var claimed = false
+            var startOnApps = showApps
+            var finished = false
+            try {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!latestPanoramaEnabled) break
+                    // Multi-touch belongs to its own recognizer, not navigation.
+                    if (event.changes.count { it.pressed } > 1) break
+                    val delta = change.position - change.previousPosition
+                    travel += delta
+                    velocity.addPosition(change.uptimeMillis, travel)
+                    if (!change.pressed) {
+                        if (claimed) {
+                            change.consume()
+                            val position = classicDragPosition ?: break
+                            val speed = velocity.calculateVelocity().x / densityScale
+                            Snapshot.withMutableSnapshot {
+                                classicReleasePosition = position
+                                classicDragPosition = null
+                                showApps = PhonePanoramaPolicy.destination(startOnApps, position, speed)
+                                classicReleaseRequest++
+                            }
+                            finished = true
+                        }
+                        break
+                    }
+                    if (!claimed) {
+                        val ax = kotlin.math.abs(travel.x)
+                        val ay = kotlin.math.abs(travel.y)
+                        val slop = viewConfiguration.touchSlop
+                        if (ay >= slop && ay > ax) break
+                        if (ax < slop || ax <= ay) {
+                            // Allow a child to claim its own gesture before
+                            // horizontal slop is crossed (e.g. a widget).
+                            val final = awaitPointerEvent(PointerEventPass.Final)
+                            if (final.changes.any { it.id == down.id && it.isConsumed &&
+                                    it.position != it.previousPosition }) break
+                            continue
+                        }
+                        val initial = classicDragPosition ?: classicReleasePosition ?: classicPanorama.value
+                        startOnApps = showApps
+                        Snapshot.withMutableSnapshot {
+                            if (isClassicPhone) {
+                                classicForwardEntranceActive = false
+                                suppressReturnPaneTransition = false
+                            }
+                            classicReleasePosition = null
+                            classicDragPosition = initial
+                        }
+                        claimed = true
+                        // Preserve all travel beyond slop on the first frame.
+                        val beyondSlop = travel.x - kotlin.math.sign(travel.x) * slop
+                        classicDragPosition = PhonePanoramaPolicy.advance(initial, beyondSlop, size.width.toFloat())
+                    } else {
+                        classicDragPosition = PhonePanoramaPolicy.advance(
+                            classicDragPosition ?: classicPanorama.value, delta.x, size.width.toFloat())
+                    }
+                    // After horizontal ownership is established, consume on
+                    // Initial before any nested vertical list or tile press
+                    // can cancel the already-moving panorama.
+                    change.consume()
+                }
+            } finally {
+                if (claimed && !finished) {
+                    // Actual cancellation (HOME, launch, multi-touch) returns
+                    // to the selected page. A normal finger-up always commits
+                    // via the distance/velocity decision above.
+                    classicDragPosition?.let { position ->
+                        Snapshot.withMutableSnapshot {
+                            classicReleasePosition = position
+                            classicDragPosition = null
+                            classicReleaseRequest++
+                        }
+                    }
+                }
             }
-            classicReleaseRequest++
         }
-        try {
-            detectHorizontalDragGestures(
-            onDragStart = {
-                velocity.resetTracking()
-                if (isClassicPhone) classicForwardEntranceActive = false
-                classicDragPosition = classicPanorama.value
-                // Drag uses classicDragPosition instead of Animatable.value.
-                // Do not launch an asynchronous stop(): it can run AFTER the
-                // release starts animateTo(), cancel that new animation and
-                // leave the entire Start/Apps panorama frozen mid-swipe.
-                // releasePanoramaDrag triggers the single settling effect,
-                // whose snapTo() safely interrupts any previous animation.
-            },
-            onHorizontalDrag = { change, amount ->
-                velocity.addPosition(change.uptimeMillis, change.position)
-                classicDragPosition = ((classicDragPosition ?: classicPanorama.value) -
-                    amount / paneBounds.width.coerceAtLeast(1f)).coerceIn(0f, 1f)
-                change.consume()
-            },
-            onDragEnd = { releasePanoramaDrag(false) },
-            onDragCancel = { releasePanoramaDrag(true) },
-            )
-        } finally {
-            // pointerInput is recreated on page/interaction changes; coroutine
-            // disposal is not guaranteed to invoke onDragCancel. Always finish
-            // an unfinished finger drag on that path as well.
-            releasePanoramaDrag(true)
-        }
+    }
+
+    // This is one live track for finger drag, release and settled page.
+    // The shader receives a fraction of the same signed displacement,
+    // never a second animation clock or a separate per-tile translation.
+    fun panoramaProgress(): Float = if (suppressReturnPaneTransition && isClassicPhone) 0f
+        else classicDragPosition ?: classicReleasePosition ?: classicPanorama.value
+    fun startPageX(): Int = (-paneBounds.width * panoramaProgress()).roundToInt()
+    val inheritedPhotoOffset = LocalTileWallpaperOffset.current
+    val swipePhotoOffset: () -> Offset = {
+        inheritedPhotoOffset() + WallpaperParallax.panoramaOffset(
+            wallpaperParallaxEnabled, startPageX().toFloat())
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)
         .testTag("phone-navigation-state")
         .semantics { stateDescription = motionHomeRequest.toString() }
         .onGloballyPositioned { surfaceBounds = it.boundsInWindow() }) {
-        if (!effectiveTilePictureMode) {
+        if (backgroundStyle == PhoneBackgroundStyle.FULL_SCREEN) {
             Box(Modifier.fillMaxSize().graphicsLayer {
                 alpha = (if (exitUsesMobile) mobileWallpaperAlpha() else 1f) *
                     (1f - borrowedDesktopRetreat().coerceIn(0f, 1f))
             }) {
-                WindowsWallpaper(wallpaperStyle = wallpaperStyle, enabled = false, scrollOffsetPx = { 0f })
+                // Full-screen and tile-picture share the same two-axis plane.
+                CompositionLocalProvider(LocalTileWallpaperOffset provides swipePhotoOffset) {
+                    com.flivoro.tile8auncher.ui.components.PhoneTilePicture(
+                        modifier = Modifier.fillMaxSize(),
+                        wallpaperStyle = wallpaperStyle,
+                        tileLeftPx = 0f, tileTopPx = 0f,
+                        gridWidthPx = 1f, gridHeightPx = 1f,
+                    )
+                }
                 if (isTen) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .28f)))
+                // The extra contrast is applied only to the full-screen photo,
+                // never the tiles, labels or All Apps content above it.
+                Box(Modifier.fillMaxSize().graphicsLayer {
+                    alpha = WallpaperParallax.panoramaDimAlpha(panoramaProgress())
+                }.background(Color.Black))
             }
         }
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
@@ -1046,8 +1234,20 @@ fun PhoneLauncherSurface(
             // Keep both pages mounted and move the panorama with one shared X translation.
             // The drag position is composed immediately; only release settles
             // with the pre-existing 260/270 ms curve. Both panes translate together.
-            val panoramaProgress = if (suppressReturnPaneTransition && isClassicPhone) 0f
-                else classicDragPosition ?: classicReleasePosition ?: classicPanorama.value
+            // Both pages and the photo shader sample the same live position.
+            // In photo mode, placement (not a cached GPU translation) moves
+            // the pane, so the tile coordinates and mask advance together.
+            fun appsPageX(): Int {
+                val homeTurnRunning = storyScene == null && classicForwardEntranceActive &&
+                    !showApps && motionClock.value < duration
+                return if (homeTurnRunning) 0 else
+                    paneBounds.width.roundToInt() + startPageX()
+            }
+            val inheritedPhotoRedraw = LocalTileWallpaperRedraw.current
+            val pageOrigin = rememberUpdatedState<() -> Offset> {
+                Offset(paneBounds.left + startPageX(), paneBounds.top)
+            }
+            val photoPageSpace = remember { TileWallpaperPageSpace { pageOrigin.value() } }
             Box(
                 Modifier.weight(1f).fillMaxWidth().clipToBounds()
                     .onGloballyPositioned { paneBounds = it.boundsInWindow() }
@@ -1055,22 +1255,45 @@ fun PhoneLauncherSurface(
             ) {
                 // Start is in front of the right-hand page during Disco's Home entrance.
                 Box(
-                    Modifier.fillMaxSize().zIndex(1f).graphicsLayer {
-                        translationX = -paneBounds.width * panoramaProgress
-                        // Each W10M zoom belongs to its own panorama page. A
-                        // smaller returning Start tile must not extend past
-                        // that offscreen page into the visible All Apps pane.
-                        clip = isTen
+                    Modifier.fillMaxSize().zIndex(1f)
+                        .then(if (effectiveTilePictureMode) Modifier.panoramaPagePlacement(::startPageX)
+                            else Modifier)
+                        .graphicsLayer {
+                        translationX = if (effectiveTilePictureMode) 0f
+                            else -paneBounds.width * panoramaProgress()
+                        // Clip the wallpaper page at its own moving boundary.
+                        // Preserve classic off-page entrance choreography when
+                        // there is no horizontal swipe.
+                        clip = isTen || (effectiveTilePictureMode && panoramaProgress() > 0f)
                         val retreat = if (borrowedDesktopOrigin == LaunchOrigin.START)
                             borrowedDesktopRetreat().coerceIn(0f, 1f) else 0f
                         alpha = 1f - retreat
-                        scaleX = 1f - .12f * retreat
-                        scaleY = 1f - .12f * retreat
+                        // Photo tiles apply the retreat locally, with a stationary photo.
+                        scaleX = if (effectiveTilePictureMode) 1f else 1f - .12f * retreat
+                        scaleY = if (effectiveTilePictureMode) 1f else 1f - .12f * retreat
                     },
                 ) {
+                    Box(Modifier.fillMaxSize().onGloballyPositioned {
+                        photoPageSpace.coordinates = it
+                    }) {
+                    CompositionLocalProvider(
+                        LocalTileWallpaperPageSpace provides
+                            photoPageSpace.takeIf { effectiveTilePictureMode },
+                        LocalTileWallpaperOffset provides swipePhotoOffset,
+                        LocalTileWallpaperRedraw provides {
+                            inheritedPhotoRedraw()
+                            panoramaProgress()
+                            startScroll.value
+                            startMotionMillis()
+                            borrowedDesktopRetreat()
+                            Unit
+                        },
+                    ) {
                     Column(Modifier.fillMaxSize().elasticVerticalScroll(
+                        scrollState = startScroll,
                         classicPhonePhysics = isClassicPhone,
-                        maxOverscroll = if (isClassicPhone) (187.5f * classicUnit).dp else 96.dp,
+                        maxOverscroll = if (isClassicPhone) (187.5f * classicUnit).dp else 112.dp,
+                        enabled = interactionEnabled && !isLaunching,
                     )
                         .verticalScroll(startScroll, enabled = interactionEnabled && !isLaunching)) {
                         Spacer(Modifier.height(if (isTen) 8.dp else 25.dp))
@@ -1078,6 +1301,14 @@ fun PhoneLauncherSurface(
                             tiles = phoneTiles,
                             columns = columns,
                             scrollOffsetPx = startScroll.value,
+                            dragScrollState = startScroll,
+                            onClassicEditPointer = { held ->
+                                classicEditPointerHeld = held
+                                classicEditActivity++
+                            },
+                            isClassicEditSessionActive = {
+                                editing != null && !showApps && interactionEnabled && !isLaunching
+                            },
                             elapsedMillis = { startMotionMillis() },
                             surfaceBounds = surfaceBounds,
                             viewportBounds = paneBounds,
@@ -1093,6 +1324,11 @@ fun PhoneLauncherSurface(
                             tileOpacity = tileOpacity,
                             wallpaperStyle = wallpaperStyle,
                             mobileTilePictureMode = effectiveTilePictureMode,
+                            pictureRetreatScale = {
+                                if (borrowedDesktopOrigin == LaunchOrigin.START)
+                                    1f - .12f * borrowedDesktopRetreat().coerceIn(0f, 1f)
+                                else 1f
+                            },
                             appsRepository = appsRepository,
                             editingTileId = editing.takeIf { !showApps },
                             deletingTileId = deletingTileId,
@@ -1100,7 +1336,13 @@ fun PhoneLauncherSurface(
                             expandedFolder = expandedFolder,
                             onResizeTile = { id ->
                                 tileFor(id)?.let { tile ->
-                                    val size = if (isClassicPhone) {
+                                    val size = if (LauncherFeatureStore.widgetStackIds(context, tile.id).isNotEmpty()) {
+                                        when (tile.size) {
+                                            TileSize.SMALL, TileSize.MEDIUM -> TileSize.WIDE
+                                            TileSize.WIDE -> TileSize.LARGE
+                                            TileSize.LARGE -> TileSize.MEDIUM
+                                        }
+                                    } else if (isClassicPhone) {
                                         // Disco wTileMenu.previousSize cycles the
                                         // supported sizes in reverse, not forward.
                                         when (tile.size) {
@@ -1136,7 +1378,8 @@ fun PhoneLauncherSurface(
                                 }
                             },
                             onMergeTile = { fromId, toId ->
-                                if (fromId in order && toId in order && fromId != toId) {
+                                if (editing != null && !showApps &&
+                                    fromId in order && toId in order && fromId != toId) {
                                     val folderId = PhoneFolderStore.createOrAdd(
                                         context, mode, fromId, toId,
                                     )
@@ -1155,28 +1398,31 @@ fun PhoneLauncherSurface(
                             onMoveTile = { fromId, toId ->
                                 val fromIndex = order.indexOf(fromId)
                                 val toIndex = order.indexOf(toId)
-                                if (fromIndex >= 0 && toIndex >= 0 && fromIndex != toIndex) {
+                                if (editing != null && !showApps &&
+                                    fromIndex >= 0 && toIndex >= 0 && fromIndex != toIndex) {
                                     val nextOrder = order.toMutableList()
                                     val tileId = nextOrder.removeAt(fromIndex)
-                                    val insertion = nextOrder.indexOf(toId).coerceAtLeast(0)
+                                    val insertion = toIndex.coerceIn(0, nextOrder.size)
                                     nextOrder.add(insertion, tileId)
                                     saveOrder(nextOrder)
                                 }
                             },
                             onClick = { tile, bounds ->
                                 if (editing != null) {
-                                    if (isClassicPhone) {
-                                        // Disco selects the newly tapped tile while staying
-                                        // in home edit mode, instead of closing the editor.
-                                        editing = if (tile.id.startsWith("phone_app_"))
-                                            "app:" + tile.id.removePrefix("phone_app_")
-                                        else tile.id
-                                    } else editing = null
+                                    // Keep the edit session when switching tiles in
+                                    // either phone skin; an empty-space tap exits.
+                                    editing = if (tile.id.startsWith("phone_app_"))
+                                        "app:" + tile.id.removePrefix("phone_app_")
+                                    else tile.id
+                                    classicEditActivity++
                                 } else if (tile.id.startsWith("phone_folder_")) {
                                     openFolderId = tile.id.takeUnless { openFolderId == it }
                                 } else onLaunch(tile, bounds, LaunchOrigin.START)
                             },
-                            onLongClick = { editing = it },
+                            onLongClick = {
+                                editing = it
+                                if (isClassicPhone) classicEditActivity++
+                            },
                             onExitEdit = { editing = null },
                         )
                         fun bannerMotion(): PhoneStartMotionFrame {
@@ -1295,8 +1541,13 @@ fun PhoneLauncherSurface(
                         }
                     }
                 }
+                }
+                }
                 Box(
-                    Modifier.fillMaxSize().zIndex(0f).graphicsLayer {
+                    Modifier.fillMaxSize().zIndex(0f)
+                        .then(if (effectiveTilePictureMode) Modifier.panoramaPagePlacement(::appsPageX)
+                            else Modifier)
+                        .graphicsLayer {
                         clip = isTen
                         // During Disco's forward Home entry, render the All Apps
                         // turn directly into viewport/world coordinates, not inside
@@ -1305,8 +1556,8 @@ fun PhoneLauncherSurface(
                         // both panes share the same panorama translation.
                         val homeTurnRunning = storyScene == null && classicForwardEntranceActive &&
                             !showApps && motionClock.value < duration
-                        translationX = if (homeTurnRunning) 0f
-                            else paneBounds.width * (1f - panoramaProgress)
+                        translationX = if (effectiveTilePictureMode || homeTurnRunning) 0f
+                            else paneBounds.width * (1f - panoramaProgress())
                         // Desktop's Start launch must leave this sibling page untouched.
                         val retreat = if (borrowedDesktopOrigin == LaunchOrigin.ALL_APPS)
                             borrowedDesktopRetreat().coerceIn(0f, 1f) else 0f
@@ -1412,6 +1663,32 @@ fun PhoneLauncherSurface(
                         .then(if (suppressReturnPaneTransition && mode == LauncherUiMode.PHONE_8) {
                             Modifier.testTag("wp81-home-return-app-page")
                         } else Modifier)) {
+                        // Draw the sticky letter over the actual page background, not a
+                        // hard-coded black rectangle. Mask the scrolling rows beneath it.
+                        val stickySection = if (isClassicPhone && showApps && !phone8SearchVisible &&
+                            !alphabetOpen && !isLaunching &&
+                            (!motionUsesBack || sourceMotionMillis() >= duration)) {
+                            val visibleIndex = appsState.firstVisibleItemIndex
+                            classicStickyPositions.entries.lastOrNull { entry ->
+                                entry.key.length == 1 &&
+                                    (entry.value < visibleIndex ||
+                                        (entry.value == visibleIndex &&
+                                            appsState.firstVisibleItemScrollOffset > 0))
+                            }
+                        } else null
+                        val stickyHeaderHeightPx = (64f * classicUnit) * densityScale
+                        val nextStickyOffset = stickySection?.let { section ->
+                            classicStickyPositions.entries.firstOrNull {
+                                it.key.length == 1 && it.value > section.value
+                            }?.let { next ->
+                                appsState.layoutInfo.visibleItemsInfo
+                                    .firstOrNull { it.index == next.value }?.offset?.toFloat()
+                            }
+                        }
+                        val stickyVisibleHeightPx = if (stickySection == null) 0f
+                            else nextStickyOffset?.coerceIn(0f, stickyHeaderHeightPx)
+                                ?: stickyHeaderHeightPx
+                        val stickyUpwardPushPx = stickyVisibleHeightPx - stickyHeaderHeightPx
                         Column(
                             Modifier.fillMaxSize().padding(
                                 start = if (isClassicPhone) ((81f - 62f * classicSearchProgress) * classicUnit).dp else appListContentLeftCssPx.dp,
@@ -1574,6 +1851,18 @@ fun PhoneLauncherSurface(
                         }
                         val scope = androidx.compose.runtime.rememberCoroutineScope()
                         LazyColumn(state = appsState, modifier = Modifier.fillMaxSize()
+                            .drawWithContent {
+                                if (stickyVisibleHeightPx <= 0f) {
+                                    drawContent()
+                                } else {
+                                    val canvas = drawContext.canvas.nativeCanvas
+                                    val save = canvas.save()
+                                    canvas.clipRect(0f, stickyVisibleHeightPx.coerceAtMost(size.height),
+                                        size.width, size.height)
+                                    drawContent()
+                                    canvas.restoreToCount(save)
+                                }
+                            }
                             .onGloballyPositioned {
                                 appsListBounds = Rect(
                                     it.positionInWindow(),
@@ -1581,8 +1870,11 @@ fun PhoneLauncherSurface(
                                 )
                             }
                             .elasticVerticalScroll(
+                                scrollState = appsState,
                                 classicPhonePhysics = isClassicPhone,
-                                maxOverscroll = if (isClassicPhone) (187.5f * classicUnit).dp else 96.dp,
+                                maxOverscroll = if (isClassicPhone) (187.5f * classicUnit).dp else 112.dp,
+                                enabled = interactionEnabled && !isLaunching &&
+                                    !(isClassicPhone && editing?.startsWith("app:") == true),
                                 onTopPullRelease = if (isClassicPhone && !phone8SearchVisible) {
                                     {
                                         phone8SearchVisible = true
@@ -1717,14 +2009,16 @@ fun PhoneLauncherSurface(
                                     val manuallyColored = if (isTen && startAppTile != null)
                                         PhoneLayoutStore.hasCustomColor(context, mode, startAppTile.id)
                                     else false
-                                    val rowColor = if (isTen && startAppTile != null)
+                                    val rowColor = if (noWallpaper) themeAccentArgb
+                                    else if (isTen && startAppTile != null)
                                         resolvePhoneTileBackgroundArgb(
                                             startAppTile.id, startAppTile.title,
                                             startAppTile.colorValue, visual.accent,
                                             manuallyColored, discoLayered,
                                         )
                                     else null
-                                    val showBrandBackground = if (isTen && startAppTile != null)
+                                    val showBrandBackground = if (noWallpaper) false
+                                    else if (isTen && startAppTile != null)
                                         canUsePhoneBrandColor(
                                             startAppTile.id, startAppTile.title,
                                             manuallyColored, discoLayered,
@@ -1875,7 +2169,8 @@ fun PhoneLauncherSurface(
                                             .then(if (isClassicPhone) Modifier.padding((5f * classicUnit).dp) else Modifier)
                                             .size(plateSideDp.dp)
                                             .background(
-                                                if (isTen) Color(rowColor ?: StartPersonalization.wallpaperAccentArgb)
+                                                if (noWallpaper) accent
+                                                else if (isTen) Color(rowColor ?: themeAccentArgb)
                                                 else if (discoLayered) visual.accent
                                                     ?.let { Color(it) } ?: accent else accent
                                             ), contentAlignment = Alignment.Center) {
@@ -1989,39 +2284,16 @@ fun PhoneLauncherSurface(
                             }
                         }
                     }
-                    // Disco keeps #sticky-letter outside the scrollable list.
-                    // The following header pushes the sticky letter off-screen.
-                    if (isClassicPhone && showApps && !phone8SearchVisible &&
-                        !alphabetOpen && !isLaunching &&
-                        (!motionUsesBack || sourceMotionMillis() >= duration)) {
-                        val visibleIndex = appsState.firstVisibleItemIndex
-                        val crossed = classicStickyPositions.entries.lastOrNull { entry ->
-                            entry.key.length == 1 &&
-                                (entry.value < visibleIndex ||
-                                    (entry.value == visibleIndex &&
-                                        appsState.firstVisibleItemScrollOffset > 0))
-                        }
-                        crossed?.let { section ->
-                            val following = classicStickyPositions.entries.firstOrNull {
-                                it.key.length == 1 && it.value > section.value
-                            }
-                            val headerHeightPx = with(LocalDensity.current) {
-                                (64f * classicUnit).dp.toPx()
-                            }
-                            val followingOffset = following?.let { next ->
-                                appsState.layoutInfo.visibleItemsInfo
-                                    .firstOrNull { it.index == next.value }?.offset?.toFloat()
-                            }
-                            val upwardPushPx = if (followingOffset == null) 0f
-                                else (followingOffset - headerHeightPx).coerceAtMost(0f)
+                    // The next letter pushes the sticky letter off-screen. The
+                    // list is clipped underneath so the real wallpaper remains visible.
+                    stickySection?.let { section ->
                             Row(
                                 Modifier.offset(
                                     x = appListContentLeftCssPx.dp,
                                     y = (24f * classicUnit).dp +
-                                        with(LocalDensity.current) { upwardPushPx.toDp() },
+                                        with(LocalDensity.current) { stickyUpwardPushPx.toDp() },
                                 ).fillMaxWidth()
                                     .height((64f * classicUnit).dp)
-                                    .background(Color.Black)
                                     .graphicsLayer {
                                         alpha = 1f - .5f * classicAppMenuDepth
                                         scaleX = 1f - .02f * classicAppMenuDepth
@@ -2057,7 +2329,6 @@ fun PhoneLauncherSurface(
                                     )
                                 }
                             }
-                        }
                     }
                     if (isClassicPhone) {
                         ClassicPhoneSearchField(
@@ -2164,8 +2435,10 @@ fun PhoneLauncherSurface(
 
         if (actionCenterOpen) {
             var quickActionsExpanded by remember(mode) { mutableStateOf(false) }
+            val actionCenterScroll = rememberScrollState()
             Column(Modifier.fillMaxSize().statusBarsPadding()
-                .background(Color.Black).verticalScroll(rememberScrollState())
+                .background(Color.Black).elasticVerticalScroll(actionCenterScroll)
+                .verticalScroll(actionCenterScroll)
                 .padding(horizontal = 12.dp, vertical = 10.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically) {
@@ -2334,6 +2607,9 @@ fun PhoneLauncherSurface(
                         }
                     }
                 },
+                onAddWidgets = {
+                    context.startActivity(WidgetPickerActivity.forApp(context, pkg))
+                },
                 onAppInfo = {
                     if (pkg == MOSAIC_SETTINGS_ID) {
                         // Preserve the long-pressed row origin for its launch.
@@ -2470,6 +2746,7 @@ private fun PhoneStartGrid(
     tileOpacity: Float,
     wallpaperStyle: Int,
     mobileTilePictureMode: Boolean,
+    pictureRetreatScale: () -> Float = { 1f },
     appsRepository: AppsRepository,
     editingTileId: String?,
     deletingTileId: String?,
@@ -2487,6 +2764,9 @@ private fun PhoneStartGrid(
     onClick: (TileModel, Rect) -> Unit,
     onLongClick: (String) -> Unit,
     onExitEdit: () -> Unit,
+    dragScrollState: ScrollState? = null,
+    onClassicEditPointer: (Boolean) -> Unit = {},
+    isClassicEditSessionActive: (() -> Boolean)? = null,
 ) {
     val slots = remember(tiles, columns) { packPhoneTiles(tiles.map(TileModel::size), columns) }
     var retainedFolder by remember { mutableStateOf(expandedFolder) }
@@ -2551,7 +2831,8 @@ private fun PhoneStartGrid(
         packPhoneTiles(displayedFolder?.children.orEmpty().map(TileModel::size), columns)
             .maxOfOrNull { it.row + it.rows } ?: 0
     }
-    val classicEditing = mode == LauncherUiMode.PHONE_8 && editingTileId != null
+    // Both phone skins share the edit choreography; controls remain native.
+    val classicEditing = mode != LauncherUiMode.DESKTOP && editingTileId != null
     // Disco has a 500ms .home-menu-back-intro before its fully edited state.
     // The held tile grows to 112% during that phase, then settles at 105%.
     // Switching selection inside edit mode is immediate: it must NOT
@@ -2585,6 +2866,9 @@ private fun PhoneStartGrid(
         milliseconds
     } else 0f
     var tileDragOffset by remember(editingTileId) { mutableStateOf(Offset.Zero) }
+    var classicDrag by remember(mode) { mutableStateOf<ClassicStartDrag?>(null) }
+    val dragHaptics = LocalHapticFeedback.current
+    val dragContext = LocalContext.current
     val density = LocalDensity.current.density
     val focusManager = LocalFocusManager.current
     // Keep clipping/visibility tied to the pane height, but use the full
@@ -2657,7 +2941,229 @@ private fun PhoneStartGrid(
             if (slotMovesForFolder(index)) expansionPx else 0f
 
         val cellStepPx = with(LocalDensity.current) { (cell + gap).toPx() }.coerceAtLeast(1f)
+        // Both phone skins share the root gesture and the native vertical scroll.
+        // Inline folder children retain their separate drag-out handling.
+        val classicRootDrag = mode != LauncherUiMode.DESKTOP &&
+            displayedFolder == null && onDragOutside == null
+        val gridSidePx = side.value * density
+        val gapPx = gap.value * density
         val topInsetPx = with(LocalDensity.current) { (if (mode == LauncherUiMode.MOBILE_10) 8.dp else 25.dp).toPx() }
+        val latestViewportHeight by rememberUpdatedState(viewportHeightPx)
+        val tileIds = remember(tiles) { tiles.map(TileModel::id) }
+        fun editId(tileId: String) = if (tileId.startsWith("phone_app_"))
+            "app:" + tileId.removePrefix("phone_app_") else tileId
+        val latestEditId by rememberUpdatedState(editingTileId)
+        val latestEditPointer by rememberUpdatedState(onClassicEditPointer)
+        val latestSessionCheck by rememberUpdatedState(isClassicEditSessionActive)
+        val latestSelect by rememberUpdatedState(onLongClick)
+        val latestMove by rememberUpdatedState(onMoveTile)
+        val latestMerge by rememberUpdatedState(onMergeTile)
+        val latestClassicHit by rememberUpdatedState<(Offset) -> Int?>({ point ->
+            // Use stable grid coordinates, not the moving/scaled tile's local coordinates.
+            val selected = tiles.indexOfFirst { editId(it.id) == editingTileId }
+            if (selected >= 0 && !classicEditIntro) {
+                val slot = slots[selected]
+                val right = gridSidePx + (slot.column + slot.columns) * cellStepPx - gapPx
+                val top = slot.row * cellStepPx
+                val bottom = (slot.row + slot.rows) * cellStepPx - gapPx
+                val buttonRadius = if (mode == LauncherUiMode.PHONE_8) classicUnit * density * 32f
+                    else minOf(28f * density,
+                        (slot.columns * cellStepPx - gapPx) * .42f,
+                        (slot.rows * cellStepPx - gapPx) * .42f) + 5f * density
+                val hitsControl = if (mode == LauncherUiMode.PHONE_8)
+                    (point - Offset(right, top)).getDistance() <= buttonRadius ||
+                        (point - Offset(right, bottom)).getDistance() <= buttonRadius
+                else point.x >= right - buttonRadius && point.x <= right + buttonRadius * .5f &&
+                    (kotlin.math.abs(point.y - top) <= buttonRadius ||
+                        kotlin.math.abs(point.y - bottom) <= buttonRadius)
+                if (hitsControl) null
+                else slots.indices.firstOrNull { i ->
+                    val s = slots[i]
+                    val left = gridSidePx + s.column * cellStepPx
+                    val y = s.row * cellStepPx
+                    point.x >= left && point.x <= left + s.columns * cellStepPx - gapPx &&
+                        point.y >= y && point.y <= y + s.rows * cellStepPx - gapPx
+                }
+            } else slots.indices.firstOrNull { i ->
+                val s = slots[i]
+                val left = gridSidePx + s.column * cellStepPx
+                val y = s.row * cellStepPx
+                point.x >= left && point.x <= left + s.columns * cellStepPx - gapPx &&
+                    point.y >= y && point.y <= y + s.rows * cellStepPx - gapPx
+            }
+        })
+        val dragModifier = if (classicRootDrag) Modifier.pointerInput(
+            tileIds, slots, columns, cellStepPx, interactionEnabled, isLaunching, dragScrollState,
+        ) {
+            if (!interactionEnabled || isLaunching) return@pointerInput
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val source = latestClassicHit(down.position) ?: return@awaitEachGesture
+                val sourceId = tileIds[source]
+                val wasEditing = latestEditId != null
+                // Keep ordinary widget gestures available until their edit button is used.
+                if (!wasEditing && LauncherFeatureStore.widgetStackIds(dragContext, sourceId).isNotEmpty())
+                    return@awaitEachGesture
+                val threshold = viewConfiguration.touchSlop
+                val initialScroll = dragScrollState?.value ?: 0
+                // Track pointer deltas in viewport space. Compose maps previousPosition
+                // into the same local frame, so moving the grid does not move the finger.
+                var fingerTravel = Offset.Zero
+                // Protect the entire edit-owned touch, not just movement beyond
+                // slop. Keep its ownership through same-tile taps and long holds.
+                var editPointerOwned = false
+                fun ownEditPointer() {
+                    if (!editPointerOwned) {
+                        editPointerOwned = true
+                        latestEditPointer(true)
+                    }
+                }
+                fun editSessionActive(): Boolean =
+                    latestSessionCheck?.invoke() ?: (latestEditId != null)
+                if (wasEditing) ownEditPointer()
+                try {
+                if (!wasEditing) {
+                    val releasedOrMoved = withTimeoutOrNull(500L) {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                                ?: return@withTimeoutOrNull true
+                            fingerTravel += change.position - change.previousPosition
+                            if (!change.pressed || event.changes.count { it.pressed } > 1 ||
+                                fingerTravel.getDistance() > threshold)
+                                return@withTimeoutOrNull true
+                        }
+                        @Suppress("UNREACHABLE_CODE")
+                        true
+                    }
+                    if (releasedOrMoved != null) return@awaitEachGesture
+                    latestSelect(editId(sourceId))
+                    ownEditPointer()
+                    dragHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                }
+                val origin = slots[source]
+                val anchor = Offset(gridSidePx + origin.column * cellStepPx, origin.row * cellStepPx)
+                val fingerViewportStart = down.position.y + topInsetPx - initialScroll
+                val folderAllowed = !sourceId.startsWith("phone_folder_")
+                var active = false
+                var target = source
+                var hoverTarget: Int? = null
+                var hoverStart = 0L
+                var folderReady = false
+                var lastTick = SystemClock.uptimeMillis()
+                fun gridTravel(): Offset = fingerTravel +
+                    Offset(0f, ((dragScrollState?.value ?: initialScroll) - initialScroll).toFloat())
+                fun updatePreview(now: Long, scrolling: Boolean) {
+                    val travel = gridTravel()
+                    val next = ClassicPhoneEditMotion.dragTarget(slots, source, travel, cellStepPx)
+                    if (next != target) {
+                        target = next
+                        dragHaptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    // A finger over a tile's center is a distinct intent from
+                    // dragging its edges to reorder. Keep that tile at its real
+                    // slot until the finger leaves, rather than moving it away.
+                    val candidate = if (folderAllowed && !scrolling)
+                        ClassicPhoneEditMotion.folderTarget(
+                            slots, source, down.position + travel - Offset(gridSidePx, 0f),
+                            cellStepPx, gapPx,
+                        ) else null
+                    if (candidate != hoverTarget) {
+                        hoverTarget = candidate
+                        hoverStart = now
+                        folderReady = false
+                    }
+                    val progress = if (candidate == null) 0f else
+                        ClassicPhoneEditMotion.folderHoverProgress(now - hoverStart)
+                    if (progress >= 1f && !folderReady) {
+                        folderReady = true
+                        dragHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
+                    classicDrag = ClassicStartDrag(
+                        sourceId, source, target, anchor + travel,
+                        mergeTargetIndex = candidate, mergeProgress = progress,
+                    )
+                }
+                    while (true) {
+                        // A timeout tick keeps auto-scroll and the folder dwell
+                        // alive even when Android sends no new touch movement.
+                        val event = if (editPointerOwned) withTimeoutOrNull(16L) {
+                            awaitPointerEvent(PointerEventPass.Initial)
+                        } else awaitPointerEvent(PointerEventPass.Initial)
+                        val now = SystemClock.uptimeMillis()
+                        if (editPointerOwned && !editSessionActive()) {
+                            // HOME/Back/exit can revoke the editor during a held
+                            // gesture. Never reselect, auto-scroll or save a stale
+                            // preview. Drain this pointer until release so it
+                            // cannot become a tap on an ordinary Start tile.
+                            classicDrag = null
+                            var pending = event
+                            while (true) {
+                                val cancelledEvent = pending ?: awaitPointerEvent(PointerEventPass.Initial)
+                                pending = null
+                                val change = cancelledEvent.changes.firstOrNull { it.id == down.id } ?: break
+                                change.consume()
+                                if (!change.pressed) break
+                            }
+                            break
+                        }
+                        if (event != null) {
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (event.changes.count { it.pressed } > 1) break
+                            fingerTravel += change.position - change.previousPosition
+                            if (!change.pressed) {
+                                if (active || !wasEditing) change.consume()
+                                if (active && editSessionActive()) {
+                                    updatePreview(now, scrolling = false)
+                                    val merge = hoverTarget.takeIf { folderReady }
+                                    if (merge != null) latestMerge(editId(sourceId), editId(tileIds[merge]))
+                                    else if (source != target)
+                                        latestMove(editId(sourceId), editId(tileIds[target]))
+                                }
+                                break
+                            }
+                            if (!active && fingerTravel.getDistance() >= threshold) {
+                                active = true
+                                latestSelect(editId(sourceId))
+                                lastTick = now
+                            }
+                            if (active) change.consume()
+                        }
+                        if (active) {
+                            val scroll = dragScrollState
+                            val speed = ClassicPhoneEditMotion.edgeScrollVelocity(
+                                fingerViewportStart + fingerTravel.y,
+                                latestViewportHeight, density,
+                            )
+                            val elapsed = (now - lastTick).coerceIn(0L, 40L)
+                            lastTick = now
+                            val canScroll = scroll != null &&
+                                ((speed < 0f && scroll.value > 0) ||
+                                 (speed > 0f && scroll.value < scroll.maxValue))
+                            if (canScroll && elapsed > 0L) {
+                                // This gesture already owns the pointer. Use the
+                                // native scroll state, bypassing elastic overscroll.
+                                scroll?.dispatchRawDelta(speed * elapsed / 1000f)
+                            }
+                            updatePreview(now, scrolling = canScroll)
+                        }
+                    }
+                } finally {
+                    classicDrag = null
+                    if (editPointerOwned) latestEditPointer(false)
+                }
+            }
+        } else Modifier
+        // Remove the preview immediately when edit mode is no longer visible,
+        // even before the pointer loop receives its next event.
+        val visibleClassicDrag = classicDrag.takeIf { editingTileId != null }
+        val previewSlots = remember(slots, tiles, columns, visibleClassicDrag?.sourceIndex,
+            visibleClassicDrag?.targetIndex, visibleClassicDrag?.mergeTargetIndex) {
+            val drag = visibleClassicDrag
+            if (drag == null || drag.sourceIndex == drag.targetIndex || drag.mergeTargetIndex != null) slots
+            else ClassicPhoneEditMotion.previewSlots(tiles.map(TileModel::size), columns,
+                drag.sourceIndex, drag.targetIndex)
+        }
         val visibleSlotIndices = slots.indices.filter { index ->
             val slot = slots[index]
             val top = topInsetPx + slotTopPx(index, cellStepPx) - scrollOffsetPx
@@ -2690,7 +3196,8 @@ private fun PhoneStartGrid(
         }
         val firstVisibleTop = visibleTops.minOrNull() ?: 0f
         val lastVisibleTop = visibleTops.maxOrNull() ?: firstVisibleTop
-        val heightRows = slots.maxOfOrNull { it.row + it.rows } ?: 1
+        val heightRows = maxOf(slots.maxOfOrNull { it.row + it.rows } ?: 1,
+            previewSlots.maxOfOrNull { it.row + it.rows } ?: 1)
         val gridWidthForPhoto = maxWidth
         val tilePicture = mobileTilePictureMode
         // Preserve the entire choreography during launch, return-source selection,
@@ -2707,13 +3214,14 @@ private fun PhoneStartGrid(
                 tiles[index].id == launchingTileId
         }
         Box(Modifier.fillMaxWidth().height((cell + gap) * heightRows + displacementHeight)
-            .then(if (editingTileId != null && mode == LauncherUiMode.PHONE_8)
+            .then(dragModifier)
+            .then(if (editingTileId != null && mode != LauncherUiMode.DESKTOP)
                 Modifier.clickable(onClick = onExitEdit) else Modifier)) {
             // Picture pixels are part of each tile's transformed face below.
             // The empty grid and gutters remain black without a detached mask.
             composedIndices.forEach { index ->
                 val tile = tiles[index]
-                val pos = slots[index]
+                val pos = previewSlots[index]
                 val rowFraction = MobileStartMotion.rowFraction(
                     topInsetPx + slotTopPx(index, cellStepPx) - scrollOffsetPx,
                     firstVisibleTop, lastVisibleTop,
@@ -2736,7 +3244,6 @@ private fun PhoneStartGrid(
                             else -> .925f
                         },
                         animationSpec = when {
-                            mode != LauncherUiMode.PHONE_8 -> tween(250)
                             classicEditIntro -> tween(500, easing = LinearEasing)
                             isSelectedForEdit -> tween(
                                 250,
@@ -2792,9 +3299,10 @@ private fun PhoneStartGrid(
                     )
                     // Disco starts background tile shake immediately when selection
                     // changes; a 440ms wobble ramp made the old tile feel delayed.
+                    val isFolderTarget = visibleClassicDrag?.mergeTargetIndex == index
                     val editAlpha by animateFloatAsState(
                         targetValue = when {
-                            editingTileId == null || isSelectedForEdit -> 1f
+                            editingTileId == null || isSelectedForEdit || isFolderTarget -> 1f
                             classicEditing && classicEditIntro -> 1f
                             classicEditing -> .60f
                             else -> .68f
@@ -2808,20 +3316,38 @@ private fun PhoneStartGrid(
                     )
                     // Animated reflow is only activated when editing reorders tiles;
                     // app launch/return interpolation is not modified.
-                    val tileLeft by animateDpAsState(
-                        side + (cell + gap) * pos.column,
-                        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMedium),
-                        label = "phone-reflow-x",
+                    val heldPosition = visibleClassicDrag?.takeIf { it.tileId == tile.id }?.topLeft
+                    val reflowSpec = if (heldPosition != null) snap<androidx.compose.ui.unit.Dp>()
+                        else if (editingTileId != null && classicRootDrag) tween<androidx.compose.ui.unit.Dp>(
+                            if (isSelectedForEdit) 100 else 250,
+                            easing = androidx.compose.animation.core.CubicBezierEasing(.25f, .1f, .25f, 1f),
+                        ) else spring(dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium)
+                    val animatedTileLeft by animateDpAsState(
+                        heldPosition?.let { (it.x / density).dp } ?: (side + (cell + gap) * pos.column),
+                        animationSpec = reflowSpec, label = "phone-reflow-x",
                     )
-                    val tileTop by animateDpAsState(
-                        (cell + gap) * pos.row,
-                        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMedium),
-                        label = "phone-reflow-y",
+                    val animatedTileTop by animateDpAsState(
+                        heldPosition?.let { (it.y / density).dp } ?: ((cell + gap) * pos.row),
+                        animationSpec = reflowSpec, label = "phone-reflow-y",
                     )
+                    // Direct pointer position during drag; only the drop and
+                    // other tiles animate. No spring or touch-coordinate feedback.
+                    val tileLeft = heldPosition?.let { (it.x / density).dp } ?: animatedTileLeft
+                    val tileTop = heldPosition?.let { (it.y / density).dp } ?: animatedTileTop
                     val displacedTop = tileTop +
                         if (slotMovesForFolder(index)) displacementHeight else 0.dp
+                    val pictureCrop = if (tilePicture) {
+                        PhoneTilePictureCrop(
+                            leftPx = (side + (cell + gap) * pos.column).value * density,
+                            topPx = photoOriginYPx + slotTopPx(index, cellStepPx),
+                            gridWidthPx = gridWidthForPhoto.value * density,
+                            gridHeightPx = sharedPhotoHeightPx ?: ((cell + gap) * heightRows).value * density,
+                            widthPx = (cell * pos.columns + gap * (pos.columns - 1)).value * density,
+                            heightPx = (cell * pos.rows + gap * (pos.rows - 1)).value * density,
+                            extendOutsideGrid = displayedFolder != null || onDragOutside != null,
+                        )
+                    } else null
                     PhoneTile(
                         tile = tile, mode = mode,
                         launchMotionMode = launchMotionMode,
@@ -2846,6 +3372,7 @@ private fun PhoneStartGrid(
                         elapsedMillis = elapsedMillis,
                         selectedTile = launchingTileId == tile.id,
                         tileOpacity = if (tilePicture) 0f else tileOpacity,
+                        pictureRetreatScale = pictureRetreatScale,
                         tilePictureContent = if (tilePicture) {
                             { inverseTileProjection ->
                                 com.flivoro.tile8auncher.ui.components.PhoneTilePicture(
@@ -2868,7 +3395,7 @@ private fun PhoneStartGrid(
                             .offset(x = tileLeft, y = displacedTop)
                             .size(width = cell * pos.columns + gap * (pos.columns - 1),
                                   height = cell * pos.rows + gap * (pos.rows - 1))
-                            .zIndex(if (isSelectedForEdit) 4f else 0f)
+                            .zIndex(if (heldPosition != null || isSelectedForEdit) 4f else 0f)
                             .graphicsLayer {
                                 // The physical folder tile folds toward its inline
                                 // header. It reverses through these exact values
@@ -2882,12 +3409,12 @@ private fun PhoneStartGrid(
                                 if (childTransform != null) transformOrigin = TransformOrigin(0f, 0f)
                                 rotationX = folderFaceMotion.rotationX
                                 translationX = (if (isSelectedForEdit) tileDragOffset.x
-                                    else if (classicEditing && !classicEditIntro)
+                                    else if (classicEditing && !classicEditIntro && !isFolderTarget)
                                         ClassicPhoneEditMotion.wobble(tile.id, classicWobble, false) *
                                             density * editProgress * .35f
                                     else 0f) + (childTransform?.translationX ?: 0f) * density
                                 translationY = (if (isSelectedForEdit) tileDragOffset.y
-                                    else if (classicEditing && !classicEditIntro)
+                                    else if (classicEditing && !classicEditIntro && !isFolderTarget)
                                         ClassicPhoneEditMotion.wobble(tile.id, classicWobble, true) *
                                             density * editProgress * .35f
                                     else 0f) + (childTransform?.translationY ?: 0f) * density +
@@ -2903,13 +3430,14 @@ private fun PhoneStartGrid(
                             // and retain the normal originating-tile launch animation.
                             if (expandedFolder != null &&
                                 tile.id != expandedFolder.folder.id) expandedFolder.onDismiss()
-                            else onClick(renderedTile, rect)
+                            else onClick(
+                                renderedTile.copy(phonePictureCrop = pictureCrop), rect,
+                            )
                         },
-                        onPressStart = if (mode == LauncherUiMode.PHONE_8 &&
-                            classicEditing && !isSelectedForEdit) {
+                        onPressStart = if (classicEditing && !isSelectedForEdit) {
                             { onClick(tile, Rect.Zero) }
                         } else null,
-                        tiltEnabled = !(mode == LauncherUiMode.PHONE_8 && classicEditing),
+                        tiltEnabled = editingTileId == null,
                         onLongClick = {
                             onLongClick(
                                 if (tile.id.startsWith("phone_app_"))
@@ -2918,6 +3446,32 @@ private fun PhoneStartGrid(
                             )
                         },
                     )
+                    if (isFolderTarget) {
+                        val progress = visibleClassicDrag?.mergeProgress ?: 0f
+                        val armed = progress >= 1f
+                        // Draw the feedback above the dragged tile so it stays
+                        // visible even when a large tile covers the drop target.
+                        val outline = Color.White
+                        Box(Modifier.offset(x = tileLeft, y = displacedTop)
+                            .size(width = cell * pos.columns + gap * (pos.columns - 1),
+                                height = cell * pos.rows + gap * (pos.rows - 1))
+                            .zIndex(6f)
+                            .border(if (armed) 3.dp else 1.dp, outline)
+                            .testTag(if (armed) "phone-folder-drop-ready" else "phone-folder-drop-hover")) {
+                            Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(progress.coerceIn(0f, 1f))
+                                .height(4.dp).background(outline))
+                            Text(
+                                if (armed) {
+                                    if (tile.id.startsWith("phone_folder_")) "Release to add" else "Release to create folder"
+                                } else "Hold to group",
+                                modifier = Modifier.align(Alignment.TopCenter)
+                                    .background(Color.Black.copy(alpha = .88f))
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                color = Color.White, fontSize = 11.sp,
+                                maxLines = 2,
+                            )
+                        }
+                    }
                     if (isSelectedForEdit && deletingTileId != editKey &&
                         (!classicEditing || !classicEditIntro)) {
                         Box(Modifier
@@ -2928,30 +3482,35 @@ private fun PhoneStartGrid(
                             .graphicsLayer {
                                 translationX = tileDragOffset.x
                                 translationY = tileDragOffset.y
-                                if (mode == LauncherUiMode.PHONE_8) {
-                                    // Buttons and their input surface must follow
-                                    // the exact selected-tile scale, not float at
-                                    // the original unscaled grid-slot coordinates.
-                                    scaleX = editScale
-                                    scaleY = editScale
-                                }
+                                // Both skins' controls follow the exact face scale.
+                                scaleX = editScale
+                                scaleY = editScale
                             }
-                            .then(if (mode == LauncherUiMode.PHONE_8) Modifier
-                                else Modifier.border(2.dp, Color.White))
                             .testTag("phone-tile-drag-handle")
-                            .pointerInput(editKey, slots, cellStepPx, interactionEnabled) {
-                                if (!interactionEnabled || isLaunching) return@pointerInput
+                            .pointerInput(editKey, slots, cellStepPx, interactionEnabled, classicRootDrag) {
+                                if (!interactionEnabled || isLaunching || classicRootDrag) return@pointerInput
+                                var ownsClassicPointer = false
+                                try {
                                 detectDragGestures(
+                                    onDragStart = {
+                                        if (mode != LauncherUiMode.DESKTOP) {
+                                            ownsClassicPointer = true
+                                            latestEditPointer(true)
+                                        }
+                                    },
                                     onDrag = { change, amount ->
-                                        tileDragOffset += amount
+                                        if (latestSessionCheck?.invoke() ?: (latestEditId != null)) {
+                                            tileDragOffset += amount
+                                        }
                                         change.consume()
                                     },
                                     onDragEnd = {
-                                        val moved = tileDragOffset
+                                        val moved = if (latestSessionCheck?.invoke() ?: (latestEditId != null)) tileDragOffset
+                                            else Offset.Zero
                                         val fromSlot = slots[index]
                                         val currentCenterX = (fromSlot.column + fromSlot.columns * .5f) * cellStepPx + moved.x
                                         val currentCenterY = (fromSlot.row + fromSlot.rows * .5f) * cellStepPx + moved.y
-                                        if (onDragOutside != null && (currentCenterY < 0f ||
+                                        if (moved != Offset.Zero && onDragOutside != null && (currentCenterY < 0f ||
                                             currentCenterY > heightRows * cellStepPx)) {
                                             onDragOutside(editKey)
                                         } else if (moved.getDistance() > cellStepPx * .22f) {
@@ -2983,9 +3542,18 @@ private fun PhoneStartGrid(
                                             }
                                         }
                                         tileDragOffset = Offset.Zero
+                                        if (ownsClassicPointer) latestEditPointer(false)
+                                        ownsClassicPointer = false
                                     },
-                                    onDragCancel = { tileDragOffset = Offset.Zero },
+                                    onDragCancel = {
+                                        tileDragOffset = Offset.Zero
+                                        if (ownsClassicPointer) latestEditPointer(false)
+                                        ownsClassicPointer = false
+                                    },
                                 )
+                                } finally {
+                                    if (ownsClassicPointer) latestEditPointer(false)
+                                }
                             }) {
                             if (mode == LauncherUiMode.PHONE_8) {
                                 // Disco's overlay is two outlined 42px circles at
@@ -3038,19 +3606,24 @@ private fun PhoneStartGrid(
                                     )
                                 }
                             } else {
-                                Box(Modifier.align(Alignment.TopEnd)
-                                    .offset(x = 8.dp, y = (-8).dp)
-                                    .size(28.dp).background(Color.White, CircleShape)
-                                    .clickable { onUnpinTile(editKey) },
+                                // The outline is a separate rear layer, never
+                                // painted over the controls. Keep both touch
+                                // targets within the tile even at compact sizes.
+                                val controlSize = minOf(28.dp,
+                                    (cell * pos.columns + gap * (pos.columns - 1)) * .42f,
+                                    (cell * pos.rows + gap * (pos.rows - 1)) * .42f)
+                                Box(Modifier.fillMaxSize().border(2.dp, Color.White))
+                                Box(Modifier.align(Alignment.TopEnd).padding(2.dp)
+                                    .zIndex(1f).size(controlSize).background(Color.White, CircleShape)
+                                    .clickable { onUnpinTile(editKey) }.testTag("mobile-tile-unpin"),
                                     contentAlignment = Alignment.Center) {
-                                    Text("×", color = Color.Black, fontSize = 22.sp)
+                                    Text("×", color = Color.Black, fontSize = (controlSize.value * .78f).sp)
                                 }
-                                Box(Modifier.align(Alignment.BottomEnd)
-                                    .offset(x = 8.dp, y = 8.dp)
-                                    .size(28.dp).background(Color.White, CircleShape)
-                                    .clickable { onResizeTile(editKey) },
+                                Box(Modifier.align(Alignment.BottomEnd).padding(2.dp)
+                                    .zIndex(1f).size(controlSize).background(Color.White, CircleShape)
+                                    .clickable { onResizeTile(editKey) }.testTag("mobile-tile-resize"),
                                     contentAlignment = Alignment.Center) {
-                                    Text("↘", color = Color.Black, fontSize = 19.sp)
+                                    Text("↘", color = Color.Black, fontSize = (controlSize.value * .68f).sp)
                                 }
                             }
                         }
@@ -3119,7 +3692,8 @@ private fun PhoneStartGrid(
                             resumeUsesBackMotion = resumeUsesBackMotion, mode = mode,
                             launchMotionMode = launchMotionMode, hideOriginalTileId = hideOriginalTileId,
                             tileOpacity = tileOpacity, wallpaperStyle = wallpaperStyle,
-                            mobileTilePictureMode = mobileTilePictureMode, appsRepository = appsRepository,
+                            mobileTilePictureMode = mobileTilePictureMode,
+                            pictureRetreatScale = pictureRetreatScale, appsRepository = appsRepository,
                             editingTileId = editingTileId, deletingTileId = deletingTileId,
                             onResizeTile = onResizeTile, onUnpinTile = folder.onRemoveChild,
                             onMoveTile = folder.onReorderChild, onMergeTile = folder.onReorderChild,
@@ -3132,6 +3706,8 @@ private fun PhoneStartGrid(
                                 PhoneFolderDividerStyle.regionHeight.value * density,
                             sharedPhotoHeightPx = sharedPhotoHeightPx ?: ((cell + gap) * heightRows).value * density,
                             onClick = onClick, onLongClick = onLongClick, onExitEdit = onExitEdit,
+                            onClassicEditPointer = onClassicEditPointer,
+                            isClassicEditSessionActive = isClassicEditSessionActive,
                         )
                         }
                     }
@@ -3158,7 +3734,9 @@ private fun PhoneStartGrid(
                                 chromeScene)
                             .graphicsLayer { alpha = folderMotion.headerOpacity }
                             .background(if (mode == LauncherUiMode.PHONE_8)
-                                StartPersonalization.wallpaperAccentColor else PhoneFolderDividerStyle.color)
+                                (if (LauncherFeatureStore.backgroundStyle(LocalContext.current, mode) ==
+                                     PhoneBackgroundStyle.NO_WALLPAPER) StartPersonalization.accentColor
+                                 else StartPersonalization.wallpaperAccentColor) else PhoneFolderDividerStyle.color)
                             .testTag("phone-folder-bottom-divider"))
                     }
                 }
@@ -3187,7 +3765,8 @@ private fun PhoneTile(
     elapsedMillis: () -> Int,
     selectedTile: Boolean,
     tileOpacity: Float,
-    tilePictureContent: (@Composable (inverseTileProjection: () -> PlatformMatrix?) -> Unit)? = null,
+    pictureRetreatScale: () -> Float = { 1f },
+    tilePictureContent: (@Composable (inverseTileProjection: (Float, Float) -> PlatformMatrix?) -> Unit)? = null,
     repository: AppsRepository,
     modifier: Modifier,
     onClick: (TileModel, Rect) -> Unit,
@@ -3203,6 +3782,7 @@ private fun PhoneTile(
     // Reuse these only in this tile's UI-thread drawing callbacks. Each tile has
     // its own set, so sibling projections cannot clobber one another.
     val nativeProjection = remember(tile.id) { PlatformMatrix() }
+    val photoTransforms = remember(tile.id) { PhonePhotoTransforms() }
     val projectionFrom = remember(tile.id) { FloatArray(8) }
     val projectionTo = remember(tile.id) { FloatArray(8) }
     val density = LocalDensity.current.density
@@ -3219,6 +3799,10 @@ private fun PhoneTile(
     }
     val classicPrimaryAppTile = tile.id.startsWith("phone_app_") && roleGlyph != null
     val userChoseColor = PhoneLayoutStore.hasCustomColor(context, mode, tile.id)
+    val solidAccent = remember(mode, LauncherFeatureRuntime.launcherModeRevision) {
+        LauncherFeatureStore.backgroundStyle(context, mode) == PhoneBackgroundStyle.NO_WALLPAPER
+    }
+    val manualAccent = StartPersonalization.accentArgb.takeIf { solidAccent }
     // Keep W10M on the same WP8.1 tile-color policy, including the
     // stock Metro accent, manual overrides and remembered brand plate.
     val allowClassicBrandColor = canUsePhoneBrandColor(
@@ -3228,6 +3812,7 @@ private fun PhoneTile(
         tile.id, tile.title, tile.colorValue,
         visual.accent.takeIf { !tile.packageName.isNullOrBlank() },
         userChoseColor, layered, StartPersonalization.wallpaperAccentArgb,
+        solidAccent = manualAccent,
     )
     val resolvedTile = if (resolvedColor != tile.colorValue)
         tile.copy(colorValue = resolvedColor) else tile
@@ -3247,9 +3832,10 @@ private fun PhoneTile(
     } else null
     val faceTile = if (wp81NativeGlyph != null)
         resolvedTile.copy(iconGlyph = wp81NativeGlyph) else resolvedTile
-    val brandedBackground = if (allowClassicBrandColor &&
+    val brandedBackground = if (!solidAccent && allowClassicBrandColor &&
         !userChoseColor && tilePictureContent == null && layered)
         visual.richBackground else null
+    val widgetIds = LauncherFeatureStore.widgetStackIds(context, tile.id)
 
     fun currentMotion(): PhoneStartMotionFrame = if (exiting &&
         launchMotionMode == LauncherUiMode.MOBILE_10 ||
@@ -3334,10 +3920,40 @@ private fun PhoneTile(
         )
     }
 
+    // Use exactly the same forward matrix to draw the moving mask and
+    // its inverse to sample the shared wallpaper in both native phone modes.
+    fun nativePhotoMatrix(width: Float, height: Float): PlatformMatrix {
+        val motion = currentMotion()
+        return if (if (exiting) launchMotionMode == LauncherUiMode.PHONE_8
+            else mode == LauncherUiMode.PHONE_8) {
+            tileProjectionMatrix(width, height, motion)
+        } else PlatformMatrix().apply {
+            setScale(motion.scale, motion.scale, width * motion.pivotX, height * .5f)
+            postTranslate(motion.translationXPx, motion.translationYPx)
+        }
+    }
+    fun retreatMatrix(): PlatformMatrix = PlatformMatrix().apply {
+        val scale = pictureRetreatScale()
+        setScale(scale, scale, viewportBounds.center.x - bounds.left,
+            viewportBounds.center.y - bounds.top)
+    }
+
     WindowsTileFace(
         tile = faceTile,
         appIcon = icon,
-        contentOverride = if (folderChildren.isNotEmpty()) ({
+        contentOverride = if (widgetIds.isNotEmpty()) ({
+            Box(Modifier.fillMaxSize()) {
+                HostedWidgetTile(widgetIds, Modifier.fillMaxSize())
+                // Keep a clear editing target without intercepting widget buttons,
+                // list scrolling or links with the ordinary tile launch recognizer.
+                Text("⋮", color = Color.White, fontSize = 20.sp,
+                    modifier = Modifier.align(Alignment.TopEnd)
+                        .background(Color(0xCC180424))
+                        .clickable(enabled = interactionEnabled && !exiting, onClick = onLongClick)
+                        .semantics { contentDescription = "Edit widget" }
+                        .padding(horizontal = 12.dp, vertical = 8.dp))
+            }
+        }) else if (folderChildren.isNotEmpty()) ({
             Box(Modifier.fillMaxSize()) {
                 val previewAlpha = if (mode == LauncherUiMode.PHONE_8)
                     ClassicPhoneFolderMotion.previewOpacity(folderOpenProgress)
@@ -3409,29 +4025,14 @@ private fun PhoneTile(
         backgroundAlpha = tileOpacity,
         backgroundContent = if (tilePictureContent != null) {
             {
-                tilePictureContent {
-                    // Counter-transform wallpaper pixels ONLY, after the moving
-                    // tile's clip. Icons, text and outer tile keep their
-                    // existing launch/return choreography completely unchanged.
-                    val motion = currentMotion()
-                    val forward = if (
-                        if (exiting) launchMotionMode == LauncherUiMode.PHONE_8
-                        else mode == LauncherUiMode.PHONE_8
-                    ) {
-                        tileProjectionMatrix(
-                            bounds.width.coerceAtLeast(1f),
-                            bounds.height.coerceAtLeast(1f),
-                            motion,
+                CompositionLocalProvider(LocalTileWallpaperMaskProjection provides
+                    { width, height -> photoTransforms.press?.invoke(width, height) }) {
+                    tilePictureContent { width, height ->
+                        inversePhonePhotoProjection(
+                            retreatMatrix(), photoTransforms.story?.invoke(width, height),
+                            nativePhotoMatrix(width, height),
                         )
-                    } else {
-                        PlatformMatrix().apply {
-                            val px = bounds.width * motion.pivotX
-                            val py = bounds.height * .5f
-                            setScale(motion.scale, motion.scale, px, py)
-                            postTranslate(motion.translationXPx, motion.translationYPx)
-                        }
                     }
-                    PlatformMatrix().takeIf { forward.invert(it) }
                 }
             }
         } else if (brandedBackground != null) {
@@ -3451,16 +4052,40 @@ private fun PhoneTile(
                 )
             }
         } else null,
-        // Native glyphs and labels remain attached to the tile face throughout its turn.
-        innerModifier = Modifier,
+        // The photo shader remains on its stationary plane. Only the
+        // aperture and foreground are projected during a press.
+        innerModifier = if (tilePictureContent != null) Modifier.drawWithContent {
+            val canvas = drawContext.canvas.nativeCanvas
+            val save = canvas.save()
+            photoTransforms.press?.invoke(size.width, size.height)?.let { canvas.concat(it) }
+            drawContent()
+            canvas.restoreToCount(save)
+        } else Modifier,
         modifier = modifier
-            .storyLaunchActor(tile.id, LaunchOrigin.START)
+            .then(if (tilePictureContent != null) Modifier.drawWithContent {
+                val canvas = drawContext.canvas.nativeCanvas
+                val save = canvas.save()
+                canvas.concat(retreatMatrix())
+                drawContent()
+                canvas.restoreToCount(save)
+            } else Modifier)
+            .storyLaunchActor(tile.id, LaunchOrigin.START,
+                photoTransforms = photoTransforms.takeIf { tilePictureContent != null })
             .onGloballyPositioned {
                 // boundsInWindow clips partially visible tiles, moving their apparent centre.
                 // The zoom anchor must use the full, untransformed tile geometry.
                 bounds = Rect(it.positionInWindow(), Size(it.size.width.toFloat(), it.size.height.toFloat()))
             }
-            .then(if (if (exiting) launchMotionMode == LauncherUiMode.PHONE_8
+            .then(if (tilePictureContent != null) Modifier
+                .drawWithContent {
+                    val canvas = drawContext.canvas.nativeCanvas
+                    val save = canvas.save()
+                    canvas.concat(nativePhotoMatrix(size.width, size.height))
+                    drawContent()
+                    canvas.restoreToCount(save)
+                }
+                .graphicsLayer { alpha = currentMotion().alpha }
+            else if (if (exiting) launchMotionMode == LauncherUiMode.PHONE_8
                 else mode == LauncherUiMode.PHONE_8) {
                 Modifier.graphicsLayer {
                     alpha = currentMotion().alpha
@@ -3494,17 +4119,18 @@ private fun PhoneTile(
             .then(if (hideOriginalForDesktopFlip) Modifier.graphicsLayer {
                 alpha = 0f
             } else Modifier)
-            .phoneToolkitTilePress(
+            .then(if (widgetIds.isEmpty()) Modifier.phoneToolkitTilePress(
                 enabled = interactionEnabled && !exiting,
                 onClick = { bounds -> onClick(faceTile, bounds) },
                 onLongClick = onLongClick,
                 onPressStart = onPressStart,
+                photoTransforms = photoTransforms.takeIf { tilePictureContent != null },
                 // A W10M Live Folder uses its own inline fold/unfold motion.
                 // The generic toolkit press retains a depressed 3D plane for
                 // 200ms, which clashes with quick taps and reverse openings.
                 tiltEnabled = tiltEnabled &&
                     !(mode == LauncherUiMode.MOBILE_10 && folderChildren.isNotEmpty()),
-            ),
+            ) else Modifier),
     )
 }
 
@@ -3544,11 +4170,16 @@ internal fun PhoneLaunchSourceFace(
         (mode == LauncherUiMode.PHONE_8 || sourceOrigin == LaunchOrigin.ALL_APPS) && layered,
         refreshInBackground = false,
     )
-    val customColor = PhoneLayoutStore.hasCustomColor(context, mode, tile.id)
+    val solidAccent = remember(mode, LauncherFeatureRuntime.launcherModeRevision) {
+        LauncherFeatureStore.backgroundStyle(context, mode) == PhoneBackgroundStyle.NO_WALLPAPER
+    }
+    val customColor = (!solidAccent || sourceOrigin == LaunchOrigin.START) &&
+        PhoneLayoutStore.hasCustomColor(context, mode, tile.id)
     val resolvedColor = resolvePhoneTileBackgroundArgb(
         tile.id, tile.title, tile.colorValue,
         visual.accent.takeIf { !tile.packageName.isNullOrBlank() },
         customColor, layered, StartPersonalization.wallpaperAccentArgb,
+        solidAccent = StartPersonalization.accentArgb.takeIf { solidAccent },
     )
     val nativeGlyph = remember(context, mode, tile.packageName, tile.title) {
         if (mode == LauncherUiMode.PHONE_8 && tile.id.startsWith("phone_app_"))
@@ -3573,7 +4204,7 @@ internal fun PhoneLaunchSourceFace(
         else -> 1.22f
     }
     val richBackground = if (
-        canUsePhoneBrandColor(tile.id, tile.title, customColor, layered) &&
+        !solidAccent && canUsePhoneBrandColor(tile.id, tile.title, customColor, layered) &&
         !customColor && layered
     ) visual.richBackground else null
     // Match the visible Start face at t=0 and settle on this tile's own
@@ -3581,6 +4212,7 @@ internal fun PhoneLaunchSourceFace(
     // complementary layers, so they never appear as two competing tiles.
     val viewportWidth = context.resources.displayMetrics.widthPixels.toFloat()
     val viewportHeight = context.resources.displayMetrics.heightPixels.toFloat()
+    val pictureCrop = tile.phonePictureCrop
 
     if (backgroundOnly) {
         // A story morph paints the expanding ACCENT face in its main plane and
@@ -3591,10 +4223,12 @@ internal fun PhoneLaunchSourceFace(
                 com.flivoro.tile8auncher.ui.components.PhoneTilePicture(
                     modifier = Modifier.fillMaxSize(),
                     wallpaperStyle = wallpaperStyle,
-                    tileLeftPx = sourceBounds.left,
-                    tileTopPx = sourceBounds.top,
-                    gridWidthPx = viewportWidth,
-                    gridHeightPx = viewportHeight,
+                    tileLeftPx = pictureCrop?.leftPx ?: sourceBounds.left,
+                    tileTopPx = pictureCrop?.topPx ?: sourceBounds.top,
+                    gridWidthPx = pictureCrop?.gridWidthPx ?: viewportWidth,
+                    gridHeightPx = pictureCrop?.gridHeightPx ?: viewportHeight,
+                    extendOutsideGrid = pictureCrop?.extendOutsideGrid ?: false,
+                    sourceCropSizePx = pictureCrop?.let { Size(it.widthPx, it.heightPx) },
                 )
             } else if (richBackground != null) {
                 androidx.compose.foundation.Image(
@@ -3639,13 +4273,13 @@ internal fun PhoneLaunchSourceFace(
         // Hiding template logos prevents a second, misaligned glyph from
         // fading across the persistent centered icon at the midpoint.
         logoModifier = if (detailsOnly) Modifier.graphicsLayer { alpha = 0f }
-        else if (nativeGlyph == "wp81_phone") Modifier.graphicsLayer {
+        else (if (nativeGlyph == "wp81_phone") Modifier.graphicsLayer {
             translationX = -.19f * density
             translationY = 5.41f * density
         } else if (classicScale != 1f) Modifier.graphicsLayer {
             scaleX = classicScale
             scaleY = classicScale
-        } else Modifier,
+        } else Modifier).then(com.flivoro.tile8auncher.ui.components.LocalDesktopFlipLogoCapture.current),
         backgroundContent = {
             if (!foregroundOnly) {
             // Draw this above the solid base initially; both are transformed
@@ -3656,10 +4290,12 @@ internal fun PhoneLaunchSourceFace(
                         alpha = 1f - sourceColorArrival(launchProgress())
                     },
                     wallpaperStyle = wallpaperStyle,
-                    tileLeftPx = sourceBounds.left,
-                    tileTopPx = sourceBounds.top,
-                    gridWidthPx = viewportWidth,
-                    gridHeightPx = viewportHeight,
+                    tileLeftPx = pictureCrop?.leftPx ?: sourceBounds.left,
+                    tileTopPx = pictureCrop?.topPx ?: sourceBounds.top,
+                    gridWidthPx = pictureCrop?.gridWidthPx ?: viewportWidth,
+                    gridHeightPx = pictureCrop?.gridHeightPx ?: viewportHeight,
+                    extendOutsideGrid = pictureCrop?.extendOutsideGrid ?: false,
+                    sourceCropSizePx = pictureCrop?.let { Size(it.widthPx, it.heightPx) },
                 )
             } else if (richBackground != null) {
                 androidx.compose.foundation.Image(

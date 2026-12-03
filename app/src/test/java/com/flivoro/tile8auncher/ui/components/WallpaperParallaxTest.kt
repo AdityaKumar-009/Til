@@ -1,11 +1,62 @@
 package com.flivoro.tile8auncher.ui.components
 
 import kotlin.math.abs
+import androidx.compose.ui.geometry.Offset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WallpaperParallaxTest {
+    @Test fun fullScreenDimTracksLivePanoramaAndClampsAtBothEnds() {
+        assertEquals(0f, WallpaperParallax.panoramaDimAlpha(0f), 0f)
+        assertEquals(.20f, WallpaperParallax.panoramaDimAlpha(.5f), .0001f)
+        assertEquals(.40f, WallpaperParallax.panoramaDimAlpha(1f), .0001f)
+        assertEquals(0f, WallpaperParallax.panoramaDimAlpha(-1f), 0f)
+        assertEquals(.40f, WallpaperParallax.panoramaDimAlpha(2f), .0001f)
+        assertEquals(0f, WallpaperParallax.panoramaDimAlpha(Float.NaN), 0f)
+        for (step in 100 downTo 0) {
+            assertEquals(.40f * step / 100f,
+                WallpaperParallax.panoramaDimAlpha(step / 100f), .0001f)
+        }
+    }
+
+    @Test fun panoramaWallpaperTracksTheSameDirectionAtEightyPercentSpeed() {
+        for (width in listOf(360f, 1080f, 2400f)) {
+            var previous = Offset.Zero
+            for (step in 0..100) {
+                val displacement = -width * step / 100f
+                val actual = WallpaperParallax.panoramaOffset(true, displacement)
+                assertEquals(displacement * .80f, actual.x, .001f)
+                assertEquals(0f, actual.y, 0f)
+                assertTrue(actual.x <= previous.x)
+                assertEquals(Offset.Zero, WallpaperParallax.panoramaOffset(false, displacement))
+                val bothAxes = actual + WallpaperParallax.tilePlaneOffset(true, 1000f, true)
+                assertEquals(actual.x, bothAxes.x, 0f)
+                assertEquals(-80f, bothAxes.y, 0f)
+                previous = actual
+            }
+            // Reversing the swipe retraces exactly the same path.
+            for (step in 100 downTo 0) {
+                assertEquals(-width * step / 100f * .80f,
+                    WallpaperParallax.panoramaOffset(true, -width * step / 100f).x, .001f)
+            }
+        }
+        assertEquals(Offset(80f, 0f), WallpaperParallax.panoramaOffset(true, 100f))
+        assertEquals(Offset.Zero, WallpaperParallax.panoramaOffset(true, Float.NaN))
+    }
+
+    @Test fun phoneParallaxMovesOnlyVerticallyAndHonorsTheToggle() {
+        assertEquals(Offset(0f, -80f), WallpaperParallax.tilePlaneOffset(true, 1000f, true))
+        assertEquals(Offset.Zero, WallpaperParallax.tilePlaneOffset(false, 1000f, true))
+        assertEquals(Offset.Zero, WallpaperParallax.tilePlaneOffset(true, Float.NaN, true))
+    }
+
+    @Test fun desktopParallaxMovesOnlyHorizontallyAndHonorsTheToggle() {
+        // Negative legacy offsets bypass the process-global interaction track.
+        assertEquals(Offset(80f, 0f), WallpaperParallax.tilePlaneOffset(true, -1000f, false))
+        assertEquals(Offset.Zero, WallpaperParallax.tilePlaneOffset(false, 1000f, false))
+    }
+
     @Test
     fun translationIsLinearForTheWholeScrollRange() {
         val first = WallpaperParallax.translationX(

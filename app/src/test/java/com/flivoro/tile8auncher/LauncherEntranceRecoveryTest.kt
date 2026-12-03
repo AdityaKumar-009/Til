@@ -67,10 +67,24 @@ class LauncherEntranceRecoveryTest {
     @Test fun screenOnWithoutSecureLockOrUserPresentReleasesTheGate() {
         val device = Device().apply { interactive = false }
         device.resume()
-        assertTrue(device.callbacks.isEmpty())
+        assertEquals(1, device.callbacks.size)
         device.interactive = true
         device.recovery.recheck() // SCREEN_ON, no USER_PRESENT and no new resume.
         assertEquals(1, device.entrances)
+    }
+
+    @Test fun staleInteractiveStateRecoversEvenIfEveryWakeBroadcastIsMissed() {
+        val device = Device().apply { interactive = false }
+        device.resume()
+        repeat(10) {
+            device.tick()
+            assertEquals(0, device.entrances)
+            assertEquals(1, device.callbacks.size)
+        }
+        device.interactive = true
+        device.tick()
+        assertEquals(1, device.entrances)
+        assertTrue(device.callbacks.isEmpty())
     }
 
     @Test fun focusRecoversIfBothWakeBroadcastsWereMissed() {
@@ -121,13 +135,15 @@ class LauncherEntranceRecoveryTest {
         assertEquals(1, device.entrances)
     }
 
-    @Test fun lockingAgainDoesNotReleaseOrPollWhileAsleep() {
+    @Test fun lockingAgainDoesNotReleaseWhileAsleep() {
         val device = Device().apply { locked = true }
         device.resume()
         device.interactive = false
         device.recovery.recheck()
         assertEquals(0, device.entrances)
-        assertTrue(device.callbacks.isEmpty())
+        assertEquals(1, device.callbacks.size)
+        device.tick()
+        assertEquals(0, device.entrances)
         device.interactive = true
         device.recovery.recheck()
         assertEquals(0, device.entrances)

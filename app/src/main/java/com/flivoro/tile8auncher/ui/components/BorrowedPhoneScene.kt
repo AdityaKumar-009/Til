@@ -6,6 +6,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.layout.onGloballyPositioned
 import com.flivoro.tile8auncher.features.LauncherUiMode
 import com.flivoro.tile8auncher.features.MasterLaunchAnimation
 import com.flivoro.tile8auncher.ui.phone.MobileStartMotion
@@ -30,7 +31,9 @@ internal fun Modifier.borrowedPhoneScene(
     stagger: Float,
     allApps: Boolean,
     density: Float,
+    wallpaperTransform: TileWallpaperCanvasTransform? = null,
 ): Modifier {
+    wallpaperTransform?.projection = null
     if (style != MasterLaunchAnimation.PHONE_8 &&
         style != MasterLaunchAnimation.MOBILE_10) return this
 
@@ -92,62 +95,55 @@ internal fun Modifier.borrowedPhoneScene(
         }
     }
 
-    // Use the SAME four-corner perspective projection used by real WP8.1 tiles.
-    // A generic graphicsLayer rotation misses the shared-page camera and makes
-    // the neighboring tiles look independently hinged.
-    // The old drawWithContent allocated a Matrix, two FloatArrays and four Pair
-    // objects for EVERY tile on EVERY frame. A full Start/All Apps scene can
-    // easily allocate hundreds of objects per vsync and stall the UI thread.
-    // Cache the transform's scratch storage per physical tile/layer instead.
-    return this.graphicsLayer {
+    // Share the precise four-corner classic projection with the wallpaper
+    // shader. Compose coordinates include GPU layers but not canvas.concat.
+    val nativeMatrix = PlatformMatrix()
+    val from = FloatArray(8)
+    val to = FloatArray(8)
+    fun classicProjection(widthPx: Float, heightPx: Float): PlatformMatrix? {
+        val b = source()
+        val vp = viewport()
+        if (b.width <= 1f || b.height <= 1f || vp.width <= 1f || vp.height <= 1f) return null
+        val m = sample()
+        val w = widthPx / density
+        val h = heightPx / density
+        val l = (b.left - vp.left) / density
+        val t = (b.top - vp.top) / density
+        val pw = vp.width / density
+        val ph = vp.height / density
+        for (i in 0..3) {
+            val x = if (i == 1 || i == 2) w else 0f
+            val y = if (i >= 2) h else 0f
+            from[i * 2] = x * density
+            from[i * 2 + 1] = y * density
+            val point = PhoneStartChoreography.projectPlanePoint(
+                localXPx = x, localYPx = y, elementLeftCssPx = l, elementTopCssPx = t,
+                elementWidthCssPx = w, elementHeightCssPx = h,
+                viewportWidthCssPx = pw, viewportHeightCssPx = ph,
+                motion = m,
+                cameraDistanceCssPx = PhoneStartChoreography.CLASSIC_TILE_PERSPECTIVE_CSS_PX,
+            )
+            to[i * 2] = (point.xCssPx - l) * density
+            to[i * 2 + 1] = (point.yCssPx - t) * density
+        }
+        return nativeMatrix.takeIf { it.setPolyToPoly(from, 0, to, 0, 4) }
+    }
+    wallpaperTransform?.projection = ::classicProjection
+    return this.then(if (wallpaperTransform != null) Modifier.onGloballyPositioned {
+        wallpaperTransform.coordinates = it
+    } else Modifier).graphicsLayer {
         alpha = sample().alpha
     }.drawWithCache {
-        val nativeMatrix = PlatformMatrix()
-        val from = floatArrayOf(0f, 0f, size.width, 0f,
-            size.width, size.height, 0f, size.height)
-        val to = FloatArray(8)
-        val w = size.width / density
-        val h = size.height / density
         onDrawWithContent {
-            val b = source()
-            val vp = viewport()
-            if (b.width <= 1f || b.height <= 1f || vp.width <= 1f || vp.height <= 1f) {
-                drawContent()
-            } else {
-                val m = sample()
-                if (m.alpha > .001f) {
-                    val l = (b.left - vp.left) / density
-                    val t = (b.top - vp.top) / density
-                    val pw = vp.width / density
-                    val ph = vp.height / density
-                    // Manual corner iteration avoids Pair creation and temporary
-                    // arrays inside PhoneStartChoreography.projectPlanePoint.
-                    for (i in 0..3) {
-                        val x = if (i == 1 || i == 2) w else 0f
-                        val y = if (i >= 2) h else 0f
-                        val point = PhoneStartChoreography.projectPlanePoint(
-                            localXPx = x,
-                            localYPx = y,
-                            elementLeftCssPx = l,
-                            elementTopCssPx = t,
-                            elementWidthCssPx = w,
-                            elementHeightCssPx = h,
-                            viewportWidthCssPx = pw,
-                            viewportHeightCssPx = ph,
-                            motion = m,
-                            cameraDistanceCssPx = PhoneStartChoreography.CLASSIC_TILE_PERSPECTIVE_CSS_PX,
-                        )
-                        to[i * 2] = (point.xCssPx - l) * density
-                        to[i * 2 + 1] = (point.yCssPx - t) * density
-                    }
-                    if (nativeMatrix.setPolyToPoly(from, 0, to, 0, 4)) {
-                        val canvas = drawContext.canvas.nativeCanvas
-                        val saveCount = canvas.save()
-                        canvas.concat(nativeMatrix)
-                        drawContent()
-                        canvas.restoreToCount(saveCount)
-                    } else drawContent()
-                }
+            if (sample().alpha > .001f) {
+                val matrix = classicProjection(size.width, size.height)
+                if (matrix != null) {
+                    val canvas = drawContext.canvas.nativeCanvas
+                    val saveCount = canvas.save()
+                    canvas.concat(matrix)
+                    drawContent()
+                    canvas.restoreToCount(saveCount)
+                } else drawContent()
             }
         }
     }

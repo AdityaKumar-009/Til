@@ -69,10 +69,11 @@ enum class AppIconStyle {
     WHITE_MONOCHROME,
 }
 
-/** The two Start picture treatments offered by Windows 10 Mobile. */
+/** Phone Start background treatments. Existing persisted picture names remain unchanged. */
 enum class PhoneBackgroundStyle(val displayName: String) {
     FULL_SCREEN("Full screen picture"),
     TILE_PICTURE("Tile picture"),
+    NO_WALLPAPER("No wallpaper (accent tiles)"),
 }
 
 /** Process-local signals for feature changes that visible launcher surfaces should re-read. */
@@ -80,9 +81,21 @@ object LauncherFeatureRuntime {
     var launcherModeRevision by mutableIntStateOf(0)
         private set
 
+    // Updating a launch preset must not invalidate or rebuild launcher-mode surfaces.
+    var masterLaunchAnimationRevision by mutableIntStateOf(0)
+        private set
+
     fun notifyLauncherModeChanged() {
         launcherModeRevision++
     }
+
+    fun notifyMasterLaunchAnimationChanged() {
+        masterLaunchAnimationRevision++
+    }
+
+    var overscrollRevision by mutableIntStateOf(0)
+        private set
+    fun notifyOverscrollChanged() { overscrollRevision++ }
 
     var pinnedTilesRevision by mutableIntStateOf(0)
         private set
@@ -127,6 +140,7 @@ object LauncherFeatureStore {
 
     private const val LAUNCHER_UI_MODE = "launcher_ui_mode"
     private const val MASTER_LAUNCH_ANIMATION = "master_app_launch_animation"
+    private const val ELASTIC_OVERSCROLL = "feature_elastic_overscroll"
     private const val PHONE_RENDER_PENDING = "phone_render_pending"
     private const val PHONE_RENDER_ATTEMPTED = "phone_render_attempted"
     private const val PHONE_RENDER_PROCESS_ID = "phone_render_process_id"
@@ -166,7 +180,15 @@ object LauncherFeatureStore {
 
     fun setMasterLaunchAnimation(context: Context, animation: MasterLaunchAnimation) {
         prefs(context).edit { putString(MASTER_LAUNCH_ANIMATION, animation.name) }
-        LauncherFeatureRuntime.notifyLauncherModeChanged()
+        LauncherFeatureRuntime.notifyMasterLaunchAnimationChanged()
+    }
+
+    fun elasticOverscrollEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(ELASTIC_OVERSCROLL, true)
+
+    fun setElasticOverscrollEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit { putBoolean(ELASTIC_OVERSCROLL, enabled) }
+        LauncherFeatureRuntime.notifyOverscrollChanged()
     }
 
     fun launcherUiMode(context: Context): LauncherUiMode {
@@ -501,9 +523,20 @@ object LauncherFeatureStore {
         writeStringArrayMap(context, FOLDERS_JSON, tileId, emptyList())
     }
 
-    fun widgetStackIds(context: Context, tileId: String): List<Int> =
-        readStringArrayMap(context, WIDGET_STACKS_JSON, tileId)
-            .mapNotNull(String::toIntOrNull)
+    private var cachedWidgetStacksJson: String? = null
+    private var cachedWidgetStacks = emptyMap<String, List<Int>>()
+
+    @Synchronized fun widgetStackIds(context: Context, tileId: String): List<Int> {
+        val raw = prefs(context).getString(WIDGET_STACKS_JSON, "{}") ?: "{}"
+        if (raw != cachedWidgetStacksJson) {
+            val root = runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
+            cachedWidgetStacks = root.keys().asSequence().associateWith { key ->
+                parseArray(root.optJSONArray(key)).mapNotNull(String::toIntOrNull)
+            }
+            cachedWidgetStacksJson = raw
+        }
+        return cachedWidgetStacks[tileId] ?: emptyList()
+    }
 
     fun setWidgetStackIds(context: Context, tileId: String, ids: List<Int>) {
         writeStringArrayMap(context, WIDGET_STACKS_JSON, tileId, ids.distinct().map(Int::toString))

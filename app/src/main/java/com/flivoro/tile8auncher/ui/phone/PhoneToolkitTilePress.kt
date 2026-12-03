@@ -12,8 +12,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -59,8 +60,10 @@ internal object PhoneToolkitTilt {
         val magnitude = x + y
         val xContribution = if (magnitude > 0f) x / magnitude else 0f
         val angle = magnitude * MAX_ANGLE_RADIANS * (180.0 / PI).toFloat()
-        val xDirection = when { normalizedX > .5f -> -1f; normalizedX < .5f -> 1f; else -> 0f }
-        val yDirection = when { normalizedY > .5f -> 1f; normalizedY < .5f -> -1f; else -> 0f }
+        // phonePhotoPlane projects positive Z toward the camera. The
+        // touched corner must have negative Z; the opposite corner rises.
+        val xDirection = when { normalizedX > .5f -> 1f; normalizedX < .5f -> -1f; else -> 0f }
+        val yDirection = when { normalizedY > .5f -> -1f; normalizedY < .5f -> 1f; else -> 0f }
         return PhoneTiltFrame(
             rotationX = angle * (1f - xContribution) * yDirection,
             rotationY = angle * xContribution * xDirection,
@@ -79,10 +82,12 @@ internal fun Modifier.phoneToolkitTilePress(
     onLongClick: () -> Unit,
     onPressStart: (() -> Unit)? = null,
     tiltEnabled: Boolean = true,
+    photoTransforms: PhonePhotoTransforms? = null,
 ): Modifier = composed {
     val latestOnClick by rememberUpdatedState(onClick)
     val latestOnLongClick by rememberUpdatedState(onLongClick)
     val latestOnPressStart by rememberUpdatedState(onPressStart)
+    val latestTiltEnabled by rememberUpdatedState(tiltEnabled)
     val density = LocalDensity.current.density
     var bounds by remember { mutableStateOf(Rect.Zero) }
     var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
@@ -113,6 +118,16 @@ internal fun Modifier.phoneToolkitTilePress(
             }
         }
     }
+    fun photoPressMatrix(width: Float, height: Float): android.graphics.Matrix {
+        val camera = maxOf(900f, 2f * width, 2f * height)
+        val active = enabled && tiltEnabled
+        return phonePhotoPlane(width, height,
+            scale = if (active) camera / (camera + depth.value) else 1f,
+            rotationX = if (active) rotX.value else 0f,
+            rotationY = if (active) rotY.value else 0f,
+            cameraDistance = camera)
+    }
+    photoTransforms?.press = ::photoPressMatrix
     this
         .onGloballyPositioned {
             coordinates = it
@@ -132,7 +147,7 @@ internal fun Modifier.phoneToolkitTilePress(
                     // Keep this in the existing recognizer so recomposition does not
                     // cancel a second competing pointerInput handler.
                     latestOnPressStart?.invoke()
-                    if (tiltEnabled) {
+                    if (latestTiltEnabled) {
                         target = PhoneToolkitTilt.at(
                             point.x, point.y, size.width.toFloat(), size.height.toFloat(),
                         )
@@ -149,16 +164,14 @@ internal fun Modifier.phoneToolkitTilePress(
                 onLongPress = { latestOnLongClick() },
             )
         }
-        .graphicsLayer {
-            rotationX = if (enabled && tiltEnabled) rotX.value else 0f
-            rotationY = if (enabled && tiltEnabled) rotY.value else 0f
-            val camera = maxOf(900f, 2f * bounds.width, 2f * bounds.height)
-            // Compose's GraphicsLayerScope exposes cameraDistance but not translationZ.
-            // Projecting a depressed plane backward shrinks it by d/(d+depression).
-            val perspectiveScale = if (enabled && tiltEnabled)
-                camera / (camera + depth.value) else 1f
-            scaleX = perspectiveScale
-            scaleY = perspectiveScale
-            cameraDistance = camera
-        }
+        // Use the identical projection for solid and photo tiles. This avoids
+        // renderer-dependent rotation conventions and keeps the photo inverse
+        // sampling aligned with the actual pressed face.
+        .then(if (photoTransforms == null) Modifier.drawWithContent {
+            val canvas = drawContext.canvas.nativeCanvas
+            val save = canvas.save()
+            canvas.concat(photoPressMatrix(size.width, size.height))
+            drawContent()
+            canvas.restoreToCount(save)
+        } else Modifier)
 }
