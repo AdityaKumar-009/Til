@@ -3,6 +3,7 @@ package com.flivoro.tile8auncher.ui.animation
 import androidx.compose.ui.geometry.Offset
 import com.flivoro.tile8auncher.data.TileSize
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TilePressEffectTest {
@@ -62,6 +63,22 @@ class TilePressEffectTest {
         assertEquals(expectedContraction, 136f * (1f - wide.scaleY), 0.001f)
         assertEquals(expectedContraction, 280f * (1f - large.scaleX), 0.001f)
         assertEquals(expectedContraction, 280f * (1f - large.scaleY), 0.001f)
+    }
+
+    @Test
+    fun cornerPressRecedesAndOppositeCornerRises() {
+        val width = 136f
+        val height = 136f
+        for (x in listOf(0f, width)) for (y in listOf(0f, height)) {
+            val frame = tilePressTransform(TileSize.MEDIUM, width, height, 8f, Offset(x, y))
+            val rx = Math.toRadians(frame.rotationX.toDouble())
+            val ry = Math.toRadians(frame.rotationY.toDouble())
+            fun z(px: Float, py: Float): Double =
+                -(px - width / 2) * kotlin.math.sin(ry) +
+                    (py - height / 2) * kotlin.math.sin(rx) * kotlin.math.cos(ry)
+            assertTrue(z(x, y) < 0)
+            assertTrue(z(width - x, height - y) > 0)
+        }
     }
 
     @Test

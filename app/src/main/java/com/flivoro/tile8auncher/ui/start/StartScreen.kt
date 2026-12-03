@@ -860,6 +860,13 @@ fun StartScreen(
             dragFolderTarget = candidate
             dragFolderSince = now
             dragFolderProgress = 0f
+            // A pending reorder must not move the intended folder target
+            // away during the hold. Keep the last applied preview intact.
+            if (candidate != null) {
+                previewJob?.cancel()
+                previewJob = null
+                pendingDropProposal = appliedDropProposal
+            }
         }
         if (candidate != null) {
             val progress = ((now - dragFolderSince) / 500f).coerceIn(0f, 1f)
@@ -892,7 +899,7 @@ fun StartScreen(
         if (draggingTileId == null) return
         dragPointerWindow = pointerWindow
         updateDragFolderHover(SystemClock.uptimeMillis(), !dragAutoScrollActive)
-        if (dragFolderProgress < 1f) scheduleDropProposal(proposalAt(dragVisualCenter()))
+        if (dragFolderTarget == null) scheduleDropProposal(proposalAt(dragVisualCenter()))
     }
 
     fun finishTileDrag(commit: Boolean) {
@@ -903,6 +910,7 @@ fun StartScreen(
         previewJob = null
         dragAutoScrollActive = false
 
+        val hoverWasPending = dragFolderTarget != null
         val folderResult = if (commit && latestInteractionEnabled.value &&
             draggedId in selectedTileIds && dragFolderProgress >= 1f &&
             dragFolderTarget == folderCandidateAt(dragPointerWindow)) {
@@ -920,6 +928,7 @@ fun StartScreen(
             // source of "ghost says here, tile lands there" drops. A visible new-group separator
             // is the one exception: it is immediate, so it owns release while active.
             val releaseProposal = when {
+                hoverWasPending -> proposalAt(dragVisualCenter()) ?: visibleProposal
                 pending is StartDropProposal.NewGroup &&
                     activeGutterKey == pending.gutterKey -> pending
                 visibleProposal != null -> visibleProposal

@@ -33,9 +33,14 @@ class PhoneHomeScrollTest {
     @Test fun classicRepeatedHomeAnimatesToZero() = checkScroll(LauncherUiMode.PHONE_8)
     @Test fun mobileRepeatedHomeAnimatesToZero() = checkScroll(LauncherUiMode.MOBILE_10)
 
-    @Test fun classicDragScrollsAtEdgesAndCreatesFolderOnStationaryHover() {
+    @Test fun classicDragScrollsAtEdgesAndCreatesFolderOnStationaryHover() =
+        checkDragAndFolder(LauncherUiMode.PHONE_8)
+
+    @Test fun mobileDragScrollsAtEdgesAndCreatesFolderOnStationaryHover() =
+        checkDragAndFolder(LauncherUiMode.MOBILE_10)
+
+    private fun checkDragAndFolder(mode: LauncherUiMode) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val mode = LauncherUiMode.PHONE_8
         val tiles = List(40) { i ->
             TileModel(id = "drag_fixture_$i", title = "Drag $i", colorValue = 0xff0078d7,
                 iconGlyph = "A", size = TileSize.MEDIUM)

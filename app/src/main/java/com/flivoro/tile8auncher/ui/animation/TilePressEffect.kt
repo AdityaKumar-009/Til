@@ -49,7 +49,7 @@ import com.flivoro.tile8auncher.data.TileSize
  * - SMALL keeps the original dynamic 3D tilt up to about ±10° and 0.96 scale.
  * - MEDIUM/WIDE/LARGE normalize that deformation to the same physical edge movement as SMALL,
  *   preventing larger tiles from looking disproportionately crushed.
- * - Perspective camera distance: 10f
+ * - Perspective camera distance scales with tile dimensions.
  * - Seamless gesture integration with scroll container (no lag during scrolling).
  */
 class TileCoordinatesHolder {
