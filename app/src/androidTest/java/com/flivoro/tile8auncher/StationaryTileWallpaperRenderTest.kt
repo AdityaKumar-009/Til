@@ -33,6 +33,7 @@ import androidx.compose.ui.layout.positionInWindow
 import com.flivoro.tile8auncher.ui.components.TileWallpaperPageSpace
 import com.flivoro.tile8auncher.ui.components.LocalTileWallpaperPageSpace
 import com.flivoro.tile8auncher.ui.phone.panoramaPagePlacement
+import com.flivoro.tile8auncher.ui.components.LocalTileWallpaperMaskProjection
 import com.flivoro.tile8auncher.ui.components.LocalTileWallpaperRedraw
 import com.flivoro.tile8auncher.ui.components.LocalTileWallpaperOffset
 import com.flivoro.tile8auncher.ui.components.WallpaperParallax
@@ -114,13 +115,25 @@ class StationaryTileWallpaperRenderTest {
                             drawContent()
                             canvas.restoreToCount(save)
                         }) {
-                        PhoneTilePicture(
-                            Modifier.fillMaxSize(), 0, 0f, 0f, 1f, 1f,
-                            inverseTileProjection = { w, h ->
-                                Matrix().takeIf { manualMatrix(w, h).invert(it) }
-                            },
-                            redrawSignal = { phase.intValue; Unit },
-                        )
+                        CompositionLocalProvider(LocalTileWallpaperMaskProjection provides
+                            { w, h ->
+                                when (phase.intValue) {
+                                    4 -> phonePhotoPlane(w, h, scale = .94f, rotationX = 9f, rotationY = -9f)
+                                    5 -> phonePhotoPlane(w, h, scale = .94f, rotationX = -9f, rotationY = 9f)
+                                    6 -> phonePhotoPlane(w, h, scale = .94f, rotationX = 9f, rotationY = 9f)
+                                    7 -> phonePhotoPlane(w, h, scale = .94f, rotationX = -9f, rotationY = -9f)
+                                    8 -> phonePhotoPlane(w, h, scale = .95f)
+                                    else -> null
+                                }
+                            }) {
+                            PhoneTilePicture(
+                                Modifier.fillMaxSize(), 0, 0f, 0f, 1f, 1f,
+                                inverseTileProjection = { w, h ->
+                                    Matrix().takeIf { manualMatrix(w, h).invert(it) }
+                                },
+                                redrawSignal = { phase.intValue; Unit },
+                            )
+                        }
                     }
                 }
             }
@@ -135,7 +148,9 @@ class StationaryTileWallpaperRenderTest {
             }
             assertTrue("The wallpaper must actually be visible in the initial mask",
                 samples.all { (x, y) -> baseline.getPixel(x, y) != android.graphics.Color.BLACK })
-            for (frame in 1..3) {
+            // Includes every pressed corner and a centre press. The mask may
+            // move, but the overlapping screen pixels must remain unchanged.
+            for (frame in 1..8) {
                 compose.runOnIdle { phase.intValue = frame }
                 compose.waitForIdle()
                 val after = compose.onRoot().captureToImage().asAndroidBitmap()
