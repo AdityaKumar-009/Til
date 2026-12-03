@@ -42,6 +42,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,16 +90,26 @@ fun WindowsTileView(
 ) {
     val inheritedWallpaperFrame = LocalTileWallpaperRedraw.current
     val pressWallpaperFrame = remember { TileWallpaperRedraw() }
+    val pressProjection = remember { com.flivoro.tile8auncher.ui.phone.PhonePhotoTransforms() }
     WindowsTileFace(
         tile = tile,
         appIcon = appIcon,
+        backgroundAlpha = if (backgroundContent != null) 0f else 1f,
+        innerModifier = if (backgroundContent != null) Modifier.drawWithContent {
+            val canvas = drawContext.canvas.nativeCanvas
+            val save = canvas.save()
+            pressProjection.press?.invoke(size.width, size.height)?.let { canvas.concat(it) }
+            drawContent()
+            canvas.restoreToCount(save)
+        } else Modifier,
         backgroundContent = backgroundContent?.let { content ->
             {
                 CompositionLocalProvider(LocalTileWallpaperRedraw provides {
                     inheritedWallpaperFrame()
                     pressWallpaperFrame.frame?.invoke()
                     Unit
-                }) { content() }
+                }, LocalTileWallpaperMaskProjection provides
+                    { width, height -> pressProjection.press?.invoke(width, height) }) { content() }
             }
         },
         modifier = modifier
@@ -114,6 +126,9 @@ fun WindowsTileView(
                 onDragCancel = onDragCancel,
                 onWallpaperFrame = if (backgroundContent != null) {
                     { frame -> pressWallpaperFrame.frame = frame }
+                } else null,
+                onPhotoPressProjection = if (backgroundContent != null) {
+                    { projection -> pressProjection.press = projection }
                 } else null,
             ),
     )

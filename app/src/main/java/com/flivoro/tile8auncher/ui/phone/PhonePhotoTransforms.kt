@@ -17,12 +17,13 @@ internal fun phonePhotoPlane(
     pivotX: Float = .5f, pivotY: Float = .5f,
     translationX: Float = 0f, translationY: Float = 0f,
     cameraDistance: Float = 900f,
+    scaleY: Float = scale,
 ): Matrix {
     val px = width * pivotX
     val py = height * pivotY
     val matrix = Matrix()
     if (rotationX == 0f && rotationY == 0f && rotationZ == 0f) {
-        matrix.setScale(scale, scale, px, py)
+        matrix.setScale(scale, scaleY, px, py)
         matrix.postTranslate(translationX, translationY)
         return matrix
     }
@@ -34,7 +35,7 @@ internal fun phonePhotoPlane(
     val target = FloatArray(8)
     for (i in 0..3) {
         val x = (source[i * 2] - px) * scale
-        val y = (source[i * 2 + 1] - py) * scale
+        val y = (source[i * 2 + 1] - py) * scaleY
         val ry = y * cx
         val rz = y * sx
         val rx = x * cy + rz * sy

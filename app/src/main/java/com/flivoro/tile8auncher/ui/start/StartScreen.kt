@@ -13,6 +13,8 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.runtime.withFrameNanos
+import com.flivoro.tile8auncher.ui.phone.ClassicPhoneEditMotion
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -278,6 +280,19 @@ fun StartScreen(
     // Start customization state. packStartTiles remains the single geometry source; drag can now
     // persist a snapped band/column/row so intentional Windows-style gaps survive recomposition.
     var selectedTileIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val desktopEditActive = selectedTileIds.isNotEmpty()
+    val editWobbleMillis = remember { mutableFloatStateOf(0f) }
+    val editWobbleProgress = animateFloatAsState(
+        if (desktopEditActive) 1f else 0f, tween(200), label = "desktop-edit-wobble",
+    )
+    LaunchedEffect(desktopEditActive) {
+        if (desktopEditActive) {
+            val start = withFrameNanos { it }
+            while (true) withFrameNanos { now ->
+                editWobbleMillis.floatValue = (now - start) / 1_000_000f
+            }
+        } else editWobbleMillis.floatValue = 0f
+    }
     var dragTiles by remember { mutableStateOf<List<TileModel>?>(null) }
     var draggingTileId by remember { mutableStateOf<String?>(null) }
     // The held tile is driven from the absolute pointer position in window coordinates.
@@ -1713,8 +1728,12 @@ fun StartScreen(
                                         val isDragging = tile.id == draggingTileId
                                         val isSelected = tile.id in selectedTileIds
                                         val selectionScale by animateFloatAsState(
-                                            targetValue = if (isSelected && !isDragging) 1.025f else 1f,
-                                            animationSpec = tween(110, easing = FastOutSlowInEasing),
+                                            targetValue = when {
+                                                isSelected && !isDragging -> 1.05f
+                                                desktopEditActive && !isDragging -> .925f
+                                                else -> 1f
+                                            },
+                                            animationSpec = tween(250, easing = FastOutSlowInEasing),
                                             label = "Win81TileSelectionFloat",
                                         )
                                         val widgetIds = LauncherFeatureStore.widgetStackIds(context, tile.id)
@@ -1816,8 +1835,15 @@ fun StartScreen(
                                                     }
                                                 }
                                                 .graphicsLayer {
-                                                    translationX = reorderTranslation.x
-                                                    translationY = reorderTranslation.y
+                                                    // Motion is visual only: packing, hit targets
+                                                    // and FLIP drop anchors remain unchanged.
+                                                    val sway = if (!isSelected && !isDragging &&
+                                                        dragFolderTarget != tile.id)
+                                                        editWobbleProgress.value * dragDensity.density * .35f else 0f
+                                                    translationX = reorderTranslation.x +
+                                                        ClassicPhoneEditMotion.wobble(tile.id, editWobbleMillis.floatValue, false) * sway
+                                                    translationY = reorderTranslation.y +
+                                                        ClassicPhoneEditMotion.wobble(tile.id, editWobbleMillis.floatValue, true) * sway
                                                     scaleX = selectionScale
                                                     scaleY = selectionScale
                                                     shadowElevation = if (isSelected && !isDragging) {
@@ -1901,6 +1927,8 @@ fun StartScreen(
                                                                     listState.firstVisibleItemScrollOffset
                                                                     selectionScale
                                                                     reorderTranslation
+                                                                    editWobbleProgress.value
+                                                                    editWobbleMillis.floatValue
                                                                     Unit
                                                                 },
                                                             )

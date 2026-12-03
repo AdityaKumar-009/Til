@@ -67,6 +67,7 @@ fun Modifier.metroTilePress(
     onDragEnd: () -> Unit = {},
     onDragCancel: () -> Unit = onDragEnd,
     onWallpaperFrame: ((() -> Unit) -> Unit)? = null,
+    onPhotoPressProjection: (((Float, Float) -> android.graphics.Matrix) -> Unit)? = null,
 ): Modifier = composed {
     val coordsHolder = remember { TileCoordinatesHolder() }
     val density = LocalDensity.current
@@ -124,6 +125,14 @@ fun Modifier.metroTilePress(
 
     onWallpaperFrame?.invoke {
         scaleX.value; scaleY.value; rotationX.value; rotationY.value; Unit
+    }
+
+    onPhotoPressProjection?.invoke { width, height ->
+        com.flivoro.tile8auncher.ui.phone.phonePhotoPlane(
+            width, height, scale = scaleX.value, scaleY = scaleY.value,
+            rotationX = rotationX.value, rotationY = rotationY.value,
+            cameraDistance = maxOf(8f * width, 8f * height, 1f),
+        )
     }
 
     fun clearPressedVisual() {
@@ -261,7 +270,7 @@ fun Modifier.metroTilePress(
                 }
             }
         }
-        .graphicsLayer {
+        .then(if (onPhotoPressProjection == null) Modifier.graphicsLayer {
             this.scaleX = scaleX.value
             this.scaleY = scaleY.value
             this.rotationX = rotationX.value
@@ -270,7 +279,7 @@ fun Modifier.metroTilePress(
             // recedes while its diagonal opposite rises, without near-plane clipping.
             this.cameraDistance = maxOf(8f * size.width, 8f * size.height, 1f)
             this.transformOrigin = TransformOrigin(0.5f, 0.5f)
-        }
+        } else Modifier)
 }
 
 internal data class TilePressTransform(
